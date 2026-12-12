@@ -6,7 +6,8 @@ use reqwest::StatusCode;
 use crate::State;
 use crate::analytics::{self, AppEventType, MicrosoftSignInFailureReason};
 use crate::state::{
-    Credentials, MinecraftAuthenticationError, MinecraftLoginFlow,
+    AccountType, Credentials, ElyByLogin, MinecraftAuthenticationError,
+    MinecraftLoginFlow,
 };
 use crate::util::fetch::INSECURE_REQWEST_CLIENT;
 
@@ -51,6 +52,31 @@ pub async fn finish_login(
     Ok(credentials)
 }
 
+/// Signs in to Ely.by and makes the account the default one.
+#[tracing::instrument(skip_all)]
+pub async fn login_elyby(
+    username: &str,
+    password: &str,
+    totp: Option<&str>,
+) -> crate::Result<ElyByLogin> {
+    let login = crate::state::elyby::login(username, password, totp).await?;
+
+    if let ElyByLogin::SignedIn(credentials) = &login {
+        let state = State::get().await?;
+        credentials.upsert(&state.pool).await?;
+
+        if let Err(error) =
+            crate::onboarding_checklist::mark_logged_into_minecraft().await
+        {
+            tracing::warn!(
+                "Failed to mark Minecraft login in onboarding checklist: {error}"
+            );
+        }
+    }
+
+    Ok(login)
+}
+
 #[tracing::instrument]
 pub async fn get_default_user() -> crate::Result<Option<uuid::Uuid>> {
     let state = State::get().await?;
@@ -82,14 +108,16 @@ pub async fn remove_user(uuid: uuid::Uuid) -> crate::Result<()> {
     if let Some((uuid, user)) = users.remove(&uuid) {
         Credentials::remove(uuid, &state.pool).await?;
 
-        analytics::add_event(
-            "Generic",
-            AppEventType::MicrosoftSignOut {
-                num_accounts_left: u32::try_from(users.len())
-                    .unwrap_or(u32::MAX),
-                was_active_account: user.active,
-            },
-        );
+        if user.account_type == AccountType::Microsoft {
+            analytics::add_event(
+                "Generic",
+                AppEventType::MicrosoftSignOut {
+                    num_accounts_left: u32::try_from(users.len())
+                        .unwrap_or(u32::MAX),
+                    was_active_account: user.active,
+                },
+            );
+        }
 
         if user.active
             && let Some((_, mut user)) = users.into_iter().next()

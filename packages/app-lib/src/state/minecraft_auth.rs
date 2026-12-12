@@ -339,6 +339,7 @@ pub async fn login_finish(
         expires: oauth_token.date
             + Duration::seconds(oauth_token.value.expires_in as i64),
         active: true,
+        account_type: AccountType::Microsoft,
     };
 
     // During login, we need to fetch the online profile at least once to get the
@@ -361,6 +362,33 @@ pub async fn login_finish(
     Ok(credentials)
 }
 
+/// The service a Minecraft account signs in with.
+#[derive(
+    Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum AccountType {
+    #[default]
+    Microsoft,
+    ElyBy,
+}
+
+impl AccountType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Microsoft => "microsoft",
+            Self::ElyBy => "elyby",
+        }
+    }
+
+    fn from_database(value: &str) -> Self {
+        match value {
+            "elyby" => Self::ElyBy,
+            _ => Self::Microsoft,
+        }
+    }
+}
+
 #[derive(Deserialize, Debug)]
 pub struct Credentials {
     /// The offline profile of the user these credentials are for.
@@ -374,6 +402,8 @@ pub struct Credentials {
     pub refresh_token: String,
     pub expires: DateTime<Utc>,
     pub active: bool,
+    #[serde(default)]
+    pub account_type: AccountType,
 }
 
 /// An entry in the player profile cache, keyed by player UUID.
@@ -452,7 +482,7 @@ const REFRESH_TRANSIENT_FAILURE_BACKOFF: std::time::Duration =
 /// Uses a margin of 5 minutes to give e.g. Minecraft and potentially other
 /// operations that depend on a fresh token 5 minutes to complete from now,
 /// and deal with some classes of clock skew.
-fn needs_refresh(expires: DateTime<Utc>) -> bool {
+pub(super) fn needs_refresh(expires: DateTime<Utc>) -> bool {
     expires <= Utc::now() + Duration::minutes(5)
 }
 
@@ -465,6 +495,12 @@ impl Credentials {
     ) -> crate::Result<()> {
         if !needs_refresh(self.expires) {
             return Ok(());
+        }
+
+        if self.account_type == AccountType::ElyBy {
+            // Boxed because refreshing saves the account, which would
+            // otherwise make this future contain itself.
+            return Box::pin(super::elyby::refresh(self, exec)).await;
         }
 
         let state = Arc::clone(
@@ -590,6 +626,11 @@ impl Credentials {
         &self,
         cache_intent: OnlineProfileCacheIntent,
     ) -> Option<Arc<MinecraftProfile>> {
+        // Never send a token from another service to Mojang.
+        if self.account_type != AccountType::Microsoft {
+            return None;
+        }
+
         let max_age = cache_intent.max_age();
         let stale_profile = {
             let mut profile_cache = PROFILE_CACHE.lock().await;
@@ -754,7 +795,8 @@ impl Credentials {
         let res = sqlx::query!(
             "
             SELECT
-                uuid, active, username, access_token, refresh_token, expires
+                uuid, active, username, access_token, refresh_token, expires,
+                account_type
             FROM minecraft_users
             WHERE active = TRUE
             "
@@ -777,6 +819,7 @@ impl Credentials {
                         .single()
                         .unwrap_or_else(Utc::now),
                     active: x.active == 1,
+                    account_type: AccountType::from_database(&x.account_type),
                 };
                 Some(credentials)
             }
@@ -790,7 +833,8 @@ impl Credentials {
         let res = sqlx::query!(
             "
             SELECT
-                uuid, active, username, access_token, refresh_token, expires
+                uuid, active, username, access_token, refresh_token, expires,
+                account_type
             FROM minecraft_users
             "
         )
@@ -810,6 +854,7 @@ impl Credentials {
                     .single()
                     .unwrap_or_else(Utc::now),
                 active: x.active == 1,
+                account_type: AccountType::from_database(&x.account_type),
             };
 
             async move {
@@ -832,6 +877,8 @@ impl Credentials {
         let expires = self.expires.timestamp();
         let uuid = profile.id.as_hyphenated().to_string();
 
+        let account_type = self.account_type.as_str();
+
         if self.active {
             sqlx::query!(
                 "
@@ -845,14 +892,15 @@ impl Credentials {
 
         sqlx::query!(
             "
-            INSERT INTO minecraft_users (uuid, active, username, access_token, refresh_token, expires)
-            VALUES ($1, $2, $3, $4, $5, $6)
+            INSERT INTO minecraft_users (uuid, active, username, access_token, refresh_token, expires, account_type)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
             ON CONFLICT (uuid) DO UPDATE SET
                 active = $2,
                 username = $3,
                 access_token = $4,
                 refresh_token = $5,
-                expires = $6
+                expires = $6,
+                account_type = $7
             ",
             uuid,
             self.active,
@@ -860,6 +908,7 @@ impl Credentials {
             self.access_token,
             self.refresh_token,
             expires,
+            account_type,
         )
             .execute(exec)
             .await?;
@@ -916,12 +965,13 @@ impl Serialize for Credentials {
                 ),
         };
 
-        let mut ser = serializer.serialize_struct("Credentials", 5)?;
+        let mut ser = serializer.serialize_struct("Credentials", 6)?;
         ser.serialize_field("profile", &*profile)?;
         ser.serialize_field("access_token", &self.access_token)?;
         ser.serialize_field("refresh_token", &self.refresh_token)?;
         ser.serialize_field("expires", &self.expires)?;
         ser.serialize_field("active", &self.active)?;
+        ser.serialize_field("account_type", &self.account_type)?;
         ser.end()
     }
 }

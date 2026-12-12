@@ -1,6 +1,6 @@
 {
   "db_name": "SQLite",
-  "query": "\n            SELECT\n                uuid, active, username, access_token, refresh_token, expires\n            FROM minecraft_users\n            WHERE active = TRUE\n            ",
+  "query": "\n            SELECT\n                uuid, active, username, access_token, refresh_token, expires,\n                account_type\n            FROM minecraft_users\n            ",
   "describe": {
     "columns": [
       {
@@ -68,6 +68,17 @@
             "name": "expires"
           }
         }
+      },
+      {
+        "name": "account_type",
+        "ordinal": 6,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "minecraft_users",
+            "name": "account_type"
+          }
+        }
       }
     ],
     "parameters": {
@@ -79,8 +90,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "bf7d47350092d87c478009adaab131168e87bb37aa65c2156ad2cb6198426d8c"
+  "hash": "55a9ee0e0a0d45575e6a7f2371ea480e97721ef594dd6ae6be185d502f2a8c3d"
 }

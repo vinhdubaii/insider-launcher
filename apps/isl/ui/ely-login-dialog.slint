@@ -1,0 +1,93 @@
+import { LineEdit } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { PrimaryButton, GhostButton } from "components.slint";
+
+// Ely.by sign-in. Created only while open, so the password does not stay in
+// memory of a hidden field.
+export component ElyLoginDialog inherits Rectangle {
+    // 1 = waiting for input, 2 = signing in.
+    in property <int> step;
+    in property <string> error;
+    in property <bool> needs-code;
+    callback submit(string, string, string);
+    callback cancel();
+
+    background: #000000b0;
+
+    // Swallow clicks so the page below cannot be used while the dialog is open.
+    TouchArea { }
+
+    Rectangle {
+        width: min(420px, parent.width - 40px);
+        height: dialog-content.preferred-height + 48px;
+        border-radius: 14px;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        dialog-content := VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+
+            Text {
+                text: "Sign in with Ely.by";
+                color: Theme.text;
+                font-size: 20px;
+                font-weight: 800;
+            }
+            username := LineEdit {
+                placeholder-text: "Email or username";
+                enabled: root.step == 1;
+            }
+            secret := LineEdit {
+                placeholder-text: "Password";
+                input-type: password;
+                enabled: root.step == 1;
+            }
+            if root.needs-code: Text {
+                text: "This account uses two-factor authentication. Enter the current code.";
+                color: Theme.text-dim;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+            code := LineEdit {
+                visible: root.needs-code;
+                height: root.needs-code ? self.preferred-height : 0px;
+                placeholder-text: "6-digit code";
+                enabled: root.step == 1;
+            }
+
+            if root.error != "": Text {
+                text: root.error;
+                color: Theme.danger;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            if root.step == 2: Text {
+                text: "Signing in...";
+                color: Theme.accent;
+                font-size: 13px;
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: end;
+
+                GhostButton {
+                    text: "Cancel";
+                    clicked => {
+                        root.cancel();
+                    }
+                }
+                PrimaryButton {
+                    text: "Sign in";
+                    enabled: root.step == 1 && username.text != "" && secret.text != ""
+                        && (!root.needs-code || code.text != "");
+                    clicked => {
+                        root.submit(username.text, secret.text, code.text);
+                    }
+                }
+            }
+        }
+    }
+}

@@ -28,6 +28,7 @@ pub struct InstanceData {
 pub struct AccountData {
     pub id: String,
     pub name: String,
+    pub provider: &'static str,
     pub active: bool,
 }
 
@@ -90,6 +91,7 @@ pub fn apply(ui: &AppWindow, snapshot: Snapshot) {
         .map(|account| AccountRow {
             id: account.id.into(),
             name: account.name.into(),
+            provider: account.provider.into(),
             active: account.active,
         })
         .collect();

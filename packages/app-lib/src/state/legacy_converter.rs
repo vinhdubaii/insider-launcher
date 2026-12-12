@@ -132,6 +132,7 @@ where
                     access_token: legacy_credentials.access_token,
                     refresh_token: legacy_credentials.refresh_token,
                     expires: legacy_credentials.expires,
+                    account_type: super::AccountType::Microsoft,
                     active: minecraft_auth.default_user == Some(uuid)
                         || minecraft_users_len == 1,
                 }

@@ -3,7 +3,7 @@ use crate::ErrorKind;
 use crate::analytics::{self, AppEventType};
 use crate::server_address::ServerAddress;
 use crate::state::{
-    Credentials, InstanceLink, ProcessMetadata, Settings, State,
+    AccountType, Credentials, InstanceLink, ProcessMetadata, Settings, State,
     game_options_sync_is_enabled, load_game_option_preferences,
 };
 use crate::util::fetch;
@@ -230,6 +230,7 @@ async fn run_credentials(
 
     if let Some(project_id) = server_play_project_id(&context.link)
         && !project_id.trim().is_empty()
+        && credentials.account_type == AccountType::Microsoft
     {
         let server_id = uuid::Uuid::new_v4().to_string();
         let join_result = fetch::INSECURE_REQWEST_CLIENT

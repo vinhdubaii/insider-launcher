@@ -38,6 +38,7 @@ futures = { workspace = true, features = ["alloc", "async-await"] }
 governor = { workspace = true }
 heck = { workspace = true }
 hickory-resolver = { workspace = true }
+hex = { workspace = true }
 httpdate = { workspace = true }
 image = { workspace = true, features = ["gif", "jpeg", "png", "webp"] }
 indexmap = { workspace = true }

@@ -1,0 +1,38 @@
+{
+  "db_name": "SQLite",
+  "query": "SELECT access_token, expires FROM minecraft_users WHERE uuid = $1",
+  "describe": {
+    "columns": [
+      {
+        "name": "access_token",
+        "ordinal": 0,
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "minecraft_users",
+            "name": "access_token"
+          }
+        }
+      },
+      {
+        "name": "expires",
+        "ordinal": 1,
+        "type_info": "Integer",
+        "origin": {
+          "Table": {
+            "table": "minecraft_users",
+            "name": "expires"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Right": 1
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "356ba07e2d9435e0a894d203d80426d562ba4c1847881c5bcdc9d4eb9fc09437"
+}

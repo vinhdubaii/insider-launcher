@@ -45,6 +45,9 @@ pub use self::discord::*;
 mod minecraft_auth;
 pub use self::minecraft_auth::*;
 
+pub(crate) mod elyby;
+pub use self::elyby::ElyByLogin;
+
 pub mod minecraft_skins;
 
 mod cache;

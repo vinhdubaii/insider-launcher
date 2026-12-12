@@ -16,9 +16,9 @@ use crate::launcher::quick_play_version::{
 use crate::server_address::{ServerAddress, parse_server_address};
 use crate::state::server_join_log::JoinLogEntry;
 use crate::state::{
-    Credentials, DirectoryInfo, InstanceInstallStage, InstanceLaunchContext,
-    InstanceLink, JavaVersion, MemorySettings, ProcessMetadata,
-    SandboxSettings, WindowSize,
+    AccountType, Credentials, DirectoryInfo, InstanceInstallStage,
+    InstanceLaunchContext, InstanceLink, JavaVersion, MemorySettings,
+    ProcessMetadata, SandboxSettings, WindowSize,
 };
 use crate::util::io;
 use crate::util::rpc::RpcServerBuilder;
@@ -1242,7 +1242,7 @@ pub async fn launch_minecraft(
         &java_version.architecture,
         minecraft_updated,
     )?);
-    let jvm_args = args::get_jvm_arguments(
+    let mut jvm_args = args::get_jvm_arguments(
         args.get(&d::minecraft::ArgumentType::Jvm)
             .map(|x| x.as_slice()),
         &natives_dir,
@@ -1331,6 +1331,22 @@ pub async fn launch_minecraft(
 			"Custom wrapper hooks are not supported for sandboxed launches. Remove the wrapper or turn off sandboxing for this instance."
 				.to_owned()
 		));
+    }
+    if credentials.account_type == AccountType::ElyBy {
+        // The sandbox sends the game to Mojang through its own proxy, which
+        // conflicts with authlib-injector.
+        if sandboxed {
+            bail!(ErrorKind::LauncherError(
+                "Ely.by accounts cannot be used with sandboxed launches yet. Turn off sandboxing for this instance."
+                    .to_owned()
+            ));
+        }
+        jvm_args.push(
+            crate::state::elyby::java_agent_argument(
+                &state.directories.launcher_files_dir(),
+            )
+            .await?,
+        );
     }
     let sandbox_env = sandbox::select_env(state, sandboxed)?;
     tracing::info!(instance_id = %instance.id, sandboxed, "Resolved sandbox for launch");

@@ -11,8 +11,8 @@ use super::MinecraftSkinVariant;
 use crate::{
     data::Credentials,
     state::{
-        MINECRAFT_SERVICES_USER_AGENT, MinecraftProfile, PROFILE_CACHE,
-        ProfileCacheEntry,
+        AccountType, MINECRAFT_SERVICES_USER_AGENT, MinecraftProfile,
+        PROFILE_CACHE, ProfileCacheEntry,
     },
     util::fetch::INSECURE_REQWEST_CLIENT,
 };
@@ -25,6 +25,8 @@ impl MinecraftCapeOperation {
         credentials: &Credentials,
         cape_id: Uuid,
     ) -> crate::Result<()> {
+        require_microsoft(credentials)?;
+
         update_profile_cache_from_response(
             INSECURE_REQWEST_CLIENT
 				.put("https://api.minecraftservices.com/minecraft/profile/capes/active")
@@ -45,6 +47,8 @@ impl MinecraftCapeOperation {
     }
 
     pub async fn unequip_any(credentials: &Credentials) -> crate::Result<()> {
+        require_microsoft(credentials)?;
+
         update_profile_cache_from_response(
 			INSECURE_REQWEST_CLIENT
 				.delete("https://api.minecraftservices.com/minecraft/profile/capes/active")
@@ -75,6 +79,8 @@ impl MinecraftSkinOperation {
         TextureStream::Error: Into<Box<dyn Error + Send + Sync>>,
         Bytes: From<TextureStream::Ok>,
     {
+        require_microsoft(credentials)?;
+
         let form = reqwest::multipart::Form::new()
             .text(
                 "variant",
@@ -112,6 +118,8 @@ impl MinecraftSkinOperation {
     }
 
     pub async fn unequip_any(credentials: &Credentials) -> crate::Result<()> {
+        require_microsoft(credentials)?;
+
         update_profile_cache_from_response(
 			INSECURE_REQWEST_CLIENT
 				.delete("https://api.minecraftservices.com/minecraft/profile/skins/active")
@@ -126,6 +134,15 @@ impl MinecraftSkinOperation {
 
         Ok(())
     }
+}
+
+/// Skins and capes are changed through Mojang, which must never be sent the
+/// token of another service.
+fn require_microsoft(credentials: &Credentials) -> crate::Result<()> {
+    if credentials.account_type != AccountType::Microsoft {
+        bail!("skins of this account are managed on its provider's website");
+    }
+    Ok(())
 }
 
 async fn update_profile_cache_from_response(
