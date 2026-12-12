@@ -1,0 +1,197 @@
+import { Theme } from "theme.slint";
+import { InstanceRow, AccountRow } from "types.slint";
+import { NavItem } from "components.slint";
+import { HomePage, LibraryPage, BrowsePage, AccountsPage } from "pages.slint";
+import { LoginDialog } from "login-dialog.slint";
+
+export { InstanceRow, AccountRow }
+
+export component AppWindow inherits Window {
+    title: "ISL - Insider Minecraft Launcher";
+    min-width: 900px;
+    min-height: 560px;
+    preferred-width: 1100px;
+    preferred-height: 700px;
+    background: Theme.bg;
+
+    // 0 = Home, 1 = Library, 2 = Browse, 3 = Accounts.
+    in-out property <int> page: 0;
+
+    in property <[InstanceRow]> instances;
+    in property <[InstanceRow]> recent;
+    in property <[AccountRow]> accounts;
+    in property <string> account-name: "";
+    in property <bool> signed-in: false;
+    in property <string> app-version: "dev";
+    // Message shown in the bottom bar, empty hides it.
+    in property <string> status-text: "";
+    // True until the launcher state has finished loading.
+    in property <bool> starting: true;
+
+    // 0 = hidden, 1 = waiting for the pasted address, 2 = finishing sign-in.
+    in property <int> login-step: 0;
+    in property <string> login-error: "";
+
+    callback play(string);
+    callback stop(string);
+    callback open-folder(string);
+    callback login-start();
+    callback login-submit(string);
+    callback login-cancel();
+    callback login-open-browser();
+    callback account-select(string);
+    callback account-remove(string);
+
+    HorizontalLayout {
+        // Left navigation.
+        Rectangle {
+            width: 216px;
+            background: Theme.sidebar;
+
+            VerticalLayout {
+                padding: 14px;
+                spacing: 6px;
+
+                Text {
+                    text: "ISL";
+                    color: Theme.accent;
+                    font-size: 26px;
+                    font-weight: 900;
+                }
+                Text {
+                    text: "Insider Minecraft Launcher";
+                    color: Theme.text-dim;
+                    font-size: 11px;
+                }
+                Rectangle {
+                    height: 14px;
+                }
+
+                NavItem {
+                    text: "Home";
+                    selected: root.page == 0;
+                    clicked => {
+                        root.page = 0;
+                    }
+                }
+                NavItem {
+                    text: "Library";
+                    selected: root.page == 1;
+                    clicked => {
+                        root.page = 1;
+                    }
+                }
+                NavItem {
+                    text: "Browse";
+                    selected: root.page == 2;
+                    clicked => {
+                        root.page = 2;
+                    }
+                }
+                NavItem {
+                    text: "Accounts";
+                    selected: root.page == 3;
+                    clicked => {
+                        root.page = 3;
+                    }
+                }
+
+                Rectangle { }
+
+                Text {
+                    text: root.signed-in ? root.account-name : "Not signed in";
+                    color: Theme.text;
+                    font-size: 13px;
+                    font-weight: 700;
+                    overflow: elide;
+                }
+                Text {
+                    text: "Version " + root.app-version;
+                    color: Theme.text-dim;
+                    font-size: 11px;
+                }
+            }
+        }
+
+        // Page area.
+        VerticalLayout {
+            Rectangle {
+                if root.page == 0: HomePage {
+                    recent: root.recent;
+                    account-name: root.account-name;
+                    signed-in: root.signed-in;
+                    play(id) => {
+                        root.play(id);
+                    }
+                    stop(id) => {
+                        root.stop(id);
+                    }
+                    folder(id) => {
+                        root.open-folder(id);
+                    }
+                    go-accounts => {
+                        root.page = 3;
+                    }
+                }
+                if root.page == 1: LibraryPage {
+                    instances: root.instances;
+                    play(id) => {
+                        root.play(id);
+                    }
+                    stop(id) => {
+                        root.stop(id);
+                    }
+                    folder(id) => {
+                        root.open-folder(id);
+                    }
+                }
+                if root.page == 2: BrowsePage { }
+                if root.page == 3: AccountsPage {
+                    accounts: root.accounts;
+                    add-account => {
+                        root.login-start();
+                    }
+                    select(id) => {
+                        root.account-select(id);
+                    }
+                    remove(id) => {
+                        root.account-remove(id);
+                    }
+                }
+            }
+
+            // Bottom bar for startup and error messages.
+            if root.starting || root.status-text != "": Rectangle {
+                height: 32px;
+                background: Theme.sidebar;
+
+                Text {
+                    x: 16px;
+                    width: parent.width - 32px;
+                    height: parent.height;
+                    text: root.starting ? "Starting launcher..." : root.status-text;
+                    color: Theme.text-dim;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+
+    LoginDialog {
+        width: parent.width;
+        height: parent.height;
+        step: root.login-step;
+        error: root.login-error;
+        submit(address) => {
+            root.login-submit(address);
+        }
+        cancel => {
+            root.login-cancel();
+        }
+        open-browser => {
+            root.login-open-browser();
+        }
+    }
+}

@@ -24,6 +24,9 @@ pub struct EventState {
     pub app: tauri::AppHandle,
     #[cfg(feature = "tauri")]
     event_channel: RwLock<Channel<InvokeResponseBody>>,
+    /// In-process event bus used when theseus is embedded without Tauri.
+    #[cfg(all(feature = "events", not(feature = "tauri")))]
+    event_bus: tokio::sync::broadcast::Sender<AppEvent>,
     pub loading_bars: DashMap<Uuid, LoadingBar>,
 }
 
@@ -53,6 +56,8 @@ impl EventState {
         EVENT_STATE
             .get_or_try_init(|| async {
                 Ok(Arc::new(Self {
+                    #[cfg(feature = "events")]
+                    event_bus: tokio::sync::broadcast::channel(1024).0,
                     loading_bars: DashMap::new(),
                 }))
             })
@@ -67,7 +72,7 @@ impl EventState {
             .clone()
     }
 
-    #[cfg(feature = "tauri")]
+    #[cfg(feature = "events")]
     pub(crate) fn try_get() -> Option<Arc<Self>> {
         EVENT_STATE.get().cloned()
     }
@@ -81,6 +86,21 @@ impl EventState {
             .send(InvokeResponseBody::Raw(payload))
             .map_err(EventError::from)?;
         Ok(())
+    }
+
+    /// Sends an event to the in-process event bus.
+    ///
+    /// Having no subscribers is not an error, the event is just dropped.
+    #[cfg(all(feature = "events", not(feature = "tauri")))]
+    pub fn send(&self, event: AppEvent) -> crate::Result<()> {
+        let _ = self.event_bus.send(event);
+        Ok(())
+    }
+
+    /// Subscribes to every event theseus emits from now on.
+    #[cfg(all(feature = "events", not(feature = "tauri")))]
+    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<AppEvent> {
+        self.event_bus.subscribe()
     }
 
     // Values provided should not be used directly, as they are clones and are not guaranteed to be up-to-date

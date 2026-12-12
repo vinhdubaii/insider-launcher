@@ -145,7 +145,11 @@ winreg = { workspace = true }
 [features]
 cli = ["dep:indicatif"]
 export-ts = ["dep:postcard-bindgen", "dep:ts-rs"]
-tauri = ["dep:postcard", "dep:tauri"]
+# `events` makes theseus emit AppEvents. With `tauri` they go over the IPC
+# channel, without it they go to an in-process broadcast channel that any
+# embedding UI (for example Slint) can subscribe to.
+events = []
+tauri = ["events", "dep:postcard", "dep:tauri"]
 
 [lints]
 workspace = true

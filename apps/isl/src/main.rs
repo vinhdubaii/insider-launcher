@@ -1,0 +1,43 @@
+// Hides the console window on Windows release builds.
+#![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
+
+mod controller;
+mod format;
+mod login;
+mod view;
+
+slint::include_modules!();
+
+/// Release builds get their version from CI (format YY.MM.DD.N).
+pub const VERSION: &str = match option_env!("ISL_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
+/// Identifier theseus uses to pick the data folder and the log folder.
+pub const APP_ID: &str = "ISL";
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Must run before any TLS connection is made.
+    theseus::install_crypto_provider();
+    let _logger = theseus::start_logger(APP_ID);
+    tracing::info!("Starting ISL {VERSION}");
+
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_name("isl-runtime")
+        .build()?;
+
+    let window = AppWindow::new()?;
+    window.set_app_version(VERSION.into());
+
+    let controller =
+        controller::Controller::new(runtime.handle().clone(), window.as_weak());
+    controller.attach(&window);
+    controller.start();
+
+    window.run()?;
+
+    runtime.shutdown_timeout(std::time::Duration::from_secs(2));
+    Ok(())
+}

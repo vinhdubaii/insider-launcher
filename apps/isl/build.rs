@@ -1,0 +1,8 @@
+fn main() {
+    let config = slint_build::CompilerConfiguration::new()
+        .with_style("fluent-dark".into());
+    slint_build::compile_with_config("ui/app.slint", config)
+        .expect("failed to compile the Slint UI");
+
+    println!("cargo::rerun-if-env-changed=ISL_VERSION");
+}

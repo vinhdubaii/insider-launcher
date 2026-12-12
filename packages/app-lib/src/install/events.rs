@@ -203,7 +203,7 @@ impl InstallProgressReporterState {
 pub async fn emit_install_job(
     snapshot: &InstallJobSnapshot,
 ) -> crate::Result<()> {
-    #[cfg(feature = "tauri")]
+    #[cfg(feature = "events")]
     {
         let result: crate::Result<()> = (|| {
             let event_state = crate::EventState::get();

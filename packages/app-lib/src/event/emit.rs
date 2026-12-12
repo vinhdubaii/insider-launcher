@@ -1,5 +1,5 @@
 use super::{FriendPayload, LoadingBarId};
-#[cfg(feature = "tauri")]
+#[cfg(feature = "events")]
 use crate::event::{
     AppEvent, InstanceGroupsChangedPayload, InstancePayload, LoadingPayload,
     ProcessPayload, WarningPayload,
@@ -131,8 +131,8 @@ pub fn emit_loading(
             );
         }
 
-        //Emit event to tauri
-        #[cfg(feature = "tauri")]
+        //Emit event to the UI (Tauri IPC channel or the in-process event bus)
+        #[cfg(feature = "events")]
         event_state.send(AppEvent::Loading(LoadingPayload {
             fraction: if display_frac >= 1.0 {
                 None // by convention, when its done, we submit None
@@ -145,7 +145,7 @@ pub fn emit_loading(
             loader_uuid: loading_bar.loading_bar_uuid.to_string(),
         }))?;
 
-        #[cfg(not(any(feature = "cli", feature = "tauri")))]
+        #[cfg(not(any(feature = "cli", feature = "events")))]
         let _ = message;
 
         loading_bar.last_sent = display_frac;
@@ -156,7 +156,7 @@ pub fn emit_loading(
 
 // emit_warning(message)
 pub async fn emit_warning(message: &str) -> crate::Result<()> {
-    #[cfg(feature = "tauri")]
+    #[cfg(feature = "events")]
     if let Some(event_state) = crate::EventState::try_get() {
         event_state.send(AppEvent::Warning(WarningPayload {
             message: message.to_string(),
@@ -171,11 +171,12 @@ pub async fn emit_warning(message: &str) -> crate::Result<()> {
 // Generally used for url deep links and file opens that we want to handle in the frontend
 pub async fn emit_command(command: CommandPayload) -> crate::Result<()> {
     tracing::debug!("Command: {}", serde_json::to_string(&command)?);
-    #[cfg(feature = "tauri")]
+    #[cfg(feature = "events")]
     {
         let event_state = crate::EventState::get();
         event_state.send(AppEvent::Command(command))?;
 
+        #[cfg(feature = "tauri")]
         if let Some(window) = event_state.app.get_window("main") {
             let _ = window.set_focus();
         }
@@ -191,7 +192,7 @@ pub async fn emit_process(
     event: ProcessPayloadType,
     message: &str,
 ) -> crate::Result<()> {
-    #[cfg(feature = "tauri")]
+    #[cfg(feature = "events")]
     {
         let event_state = crate::EventState::get();
         event_state.send(AppEvent::Process(ProcessPayload {
@@ -210,7 +211,7 @@ pub async fn emit_instance(
     instance_id: &str,
     event: InstancePayloadType,
 ) -> crate::Result<()> {
-    #[cfg(feature = "tauri")]
+    #[cfg(feature = "events")]
     {
         let event_state = crate::EventState::get();
         event_state.send(AppEvent::Instance(InstancePayload {
@@ -225,7 +226,7 @@ pub async fn emit_instance(
 pub async fn emit_instance_groups_changed(
     instance_ids: &[String],
 ) -> crate::Result<()> {
-    #[cfg(feature = "tauri")]
+    #[cfg(feature = "events")]
     {
         let event_state = crate::EventState::get();
         event_state.send(AppEvent::InstanceGroupsChanged(
@@ -241,7 +242,7 @@ pub async fn emit_instance_groups_changed(
 pub async fn emit_onboarding_checklist(
     checklist: OnboardingChecklist,
 ) -> crate::Result<()> {
-    #[cfg(feature = "tauri")]
+    #[cfg(feature = "events")]
     {
         let event_state = crate::EventState::get();
         event_state.send(AppEvent::OnboardingChecklist(checklist))?;
@@ -251,7 +252,7 @@ pub async fn emit_onboarding_checklist(
 
 #[allow(unused_variables)]
 pub async fn emit_friend(payload: FriendPayload) -> crate::Result<()> {
-    #[cfg(feature = "tauri")]
+    #[cfg(feature = "events")]
     {
         let event_state = crate::EventState::get();
         event_state.send(AppEvent::Friend(payload))?;
@@ -262,7 +263,7 @@ pub async fn emit_friend(payload: FriendPayload) -> crate::Result<()> {
 
 #[allow(unused_variables)]
 pub async fn emit_notification(payload: Value) -> crate::Result<()> {
-    #[cfg(feature = "tauri")]
+    #[cfg(feature = "events")]
     {
         let event_state = crate::EventState::get();
         event_state

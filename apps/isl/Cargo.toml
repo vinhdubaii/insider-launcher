@@ -1,0 +1,26 @@
+[package]
+name = "isl"
+# The real version is injected by CI through the ISL_VERSION environment
+# variable (format YY.MM.DD.N), see .github/workflows/isl-release.yml.
+version = "0.0.0-local"
+edition.workspace = true
+rust-version.workspace = true
+description = "ISL - Insider Minecraft Launcher"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+chrono = { workspace = true }
+open = { workspace = true }
+slint = "1.19"
+theseus = { workspace = true, features = ["events"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
+tracing = { workspace = true }
+url = { workspace = true }
+uuid = { workspace = true }
+
+[build-dependencies]
+slint-build = "1.19"
+
+[lints]
+workspace = true

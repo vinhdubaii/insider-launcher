@@ -1,0 +1,26 @@
+// Data shapes shared between the Rust backend and the UI.
+
+// One Minecraft instance as shown in a list.
+export struct InstanceRow {
+    id: string,
+    name: string,
+    // For example "Fabric 1.21.1".
+    detail: string,
+    // For example "12h 30m played" or "Never played".
+    played: string,
+    // First letter of the name, shown when there is no icon.
+    initial: string,
+    icon: image,
+    has-icon: bool,
+    // 0 = ready, 1 = installing, 2 = running, 3 = unavailable.
+    state: int,
+    // 0.0 to 1.0, only meaningful while installing.
+    progress: float,
+}
+
+// One signed-in Minecraft account.
+export struct AccountRow {
+    id: string,
+    name: string,
+    active: bool,
+}

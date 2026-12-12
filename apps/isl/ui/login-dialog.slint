@@ -1,0 +1,90 @@
+import { LineEdit } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { PrimaryButton, GhostButton } from "components.slint";
+
+// Microsoft sign-in. Modrinth's login window is a webview that watches for the
+// redirect, which Slint does not have, so the user signs in in their browser
+// and pastes the address of the final blank page here.
+export component LoginDialog inherits Rectangle {
+    // 0 = hidden, 1 = waiting for the pasted address, 2 = finishing sign-in.
+    in property <int> step;
+    in property <string> error;
+    callback submit(string);
+    callback cancel();
+    callback open-browser();
+
+    visible: root.step != 0;
+    background: #000000b0;
+
+    // Swallow clicks so the page below cannot be used while the dialog is open.
+    TouchArea { }
+
+    Rectangle {
+        width: min(560px, parent.width - 40px);
+        height: dialog-content.preferred-height + 48px;
+        border-radius: 14px;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        dialog-content := VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+
+            Text {
+                text: "Sign in with Microsoft";
+                color: Theme.text;
+                font-size: 20px;
+                font-weight: 800;
+            }
+            Text {
+                text: "1. Sign in on the page that opened in your browser.\n2. When you reach a blank page, copy its full address. It starts with https://login.live.com/oauth20_desktop.srf?code=\n3. Paste the address below.";
+                color: Theme.text-dim;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+
+            address := LineEdit {
+                placeholder-text: "https://login.live.com/oauth20_desktop.srf?code=...";
+                enabled: root.step == 1;
+            }
+
+            if root.error != "": Text {
+                text: root.error;
+                color: Theme.danger;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            if root.step == 2: Text {
+                text: "Signing in...";
+                color: Theme.accent;
+                font-size: 13px;
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: end;
+
+                GhostButton {
+                    text: "Open browser again";
+                    clicked => {
+                        root.open-browser();
+                    }
+                }
+                GhostButton {
+                    text: "Cancel";
+                    clicked => {
+                        root.cancel();
+                    }
+                }
+                PrimaryButton {
+                    text: "Continue";
+                    enabled: root.step == 1 && address.text != "";
+                    clicked => {
+                        root.submit(address.text);
+                    }
+                }
+            }
+        }
+    }
+}

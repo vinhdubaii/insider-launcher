@@ -2,7 +2,7 @@ use crate::ErrorKind;
 use crate::State;
 use crate::event::emit::{emit_instance, emit_process};
 use crate::event::{InstancePayloadType, ProcessPayloadType};
-#[cfg(feature = "tauri")]
+#[cfg(feature = "events")]
 use crate::event::{LogEvent, LogPayload};
 use crate::util::io::{IOError, OpenMode, open_no_follow};
 use crate::util::rpc::RpcServer;
@@ -897,7 +897,7 @@ impl Process {
             }
         }
 
-        #[cfg(feature = "tauri")]
+        #[cfg(feature = "events")]
         {
             let event_state = crate::EventState::get();
             let _ = event_state.send(crate::event::AppEvent::Log(LogPayload {
@@ -905,7 +905,7 @@ impl Process {
                 event: LogEvent::Log4j(event.clone()),
             }));
         }
-        #[cfg(not(feature = "tauri"))]
+        #[cfg(not(feature = "events"))]
         {
             let _ = (instance_id, event);
         }
@@ -914,7 +914,7 @@ impl Process {
     fn emit_legacy_log(instance_id: &str, message: &str) {
         push_log_line(instance_id, message.to_string());
 
-        #[cfg(feature = "tauri")]
+        #[cfg(feature = "events")]
         {
             let event_state = crate::EventState::get();
             let _ = event_state.send(crate::event::AppEvent::Log(LogPayload {
@@ -924,7 +924,7 @@ impl Process {
                 },
             }));
         }
-        #[cfg(not(feature = "tauri"))]
+        #[cfg(not(feature = "events"))]
         {
             let _ = (instance_id, message);
         }

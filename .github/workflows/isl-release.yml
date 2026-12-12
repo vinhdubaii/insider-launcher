@@ -1,0 +1,176 @@
+name: ISL release
+
+# Builds ISL - Insider Minecraft Launcher for Windows and Linux and publishes a
+# GitHub Release. Versions look like YY.MM.DD.N, where N counts the releases
+# made on that day (Vietnam time, UTC+7). Example: 26.12.04.3
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - apps/isl/**
+      - packages/app-lib/**
+      - packages/modrinth-sandbox/**
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/isl-release.yml
+  workflow_dispatch:
+
+# Two runs on the same day must not pick the same N.
+concurrency:
+  group: isl-release
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  version:
+    name: Pick version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.pick.outputs.version }}
+      tag: ${{ steps.pick.outputs.tag }}
+    steps:
+      - name: Pick the next version and open a draft release
+        id: pick
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          DAY="$(TZ=Asia/Ho_Chi_Minh date +%y.%m.%d)"
+          EXISTING="$(gh api "repos/${GH_REPO}/git/matching-refs/tags/v${DAY}." --jq 'length')"
+          VERSION="${DAY}.$((EXISTING + 1))"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Releasing ISL ${VERSION}"
+          gh release create "v${VERSION}" \
+            --draft \
+            --target "${GITHUB_SHA}" \
+            --title "ISL ${VERSION}" \
+            --generate-notes
+
+  build:
+    name: Build (${{ matrix.name }})
+    needs: version
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            rust-target: x86_64-pc-windows-msvc
+            binary: isl.exe
+          - name: linux-x64
+            os: ubuntu-22.04
+            rust-target: x86_64-unknown-linux-gnu
+            binary: isl
+          # macOS comes later. To enable it, uncomment this entry:
+          # - name: macos-arm64
+          #   os: macos-latest
+          #   rust-target: aarch64-apple-darwin
+          #   binary: isl
+    env:
+      ISL_VERSION: ${{ needs.version.outputs.version }}
+      SQLX_OFFLINE: "true"
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          rustflags: ""
+          build-warnings: ""
+          target: ${{ matrix.rust-target }}
+
+      # theseus and modrinth-sandbox build small Java jars with Gradle.
+      - name: Setup Java
+        uses: actions/setup-java@77dd5b2ce225ea11469928ac317850245a74ae78 # v6.2.0
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig1-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-dev libxcb1-dev libgl1-mesa-dev libssl-dev
+
+      # theseus reads the Modrinth API addresses from this file at build time.
+      - name: Use the production Modrinth API addresses
+        shell: bash
+        run: cp packages/app-lib/.env.prod packages/app-lib/.env
+
+      # Never use --workspace here: the Tauri app would turn on theseus' tauri
+      # feature for everyone and ISL would stop compiling.
+      - name: Build
+        run: cargo build --release -p isl --locked --target ${{ matrix.rust-target }}
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $name = "isl-$env:ISL_VERSION-${{ matrix.name }}"
+          New-Item -ItemType Directory -Path "dist/$name" | Out-Null
+          Copy-Item "target/${{ matrix.rust-target }}/release/${{ matrix.binary }}" "dist/$name/"
+          if (Test-Path COPYING.md) { Copy-Item COPYING.md "dist/$name/" }
+          Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip"
+          $hash = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name.zip" | Out-File -Encoding ascii "dist/$name.zip.sha256"
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          NAME="isl-${ISL_VERSION}-${{ matrix.name }}"
+          mkdir -p "dist/${NAME}"
+          cp "target/${{ matrix.rust-target }}/release/${{ matrix.binary }}" "dist/${NAME}/"
+          if [ -f COPYING.md ]; then cp COPYING.md "dist/${NAME}/"; fi
+          tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
+          (cd dist && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
+
+      - name: Upload to the release
+        shell: bash
+        env:
+          TAG: ${{ needs.version.outputs.tag }}
+        run: gh release upload "$TAG" dist/*.zip dist/*.tar.gz dist/*.sha256 --clobber
+        # Only the files that exist for this platform are uploaded.
+
+  publish:
+    name: Publish release
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - name: Publish
+        run: gh release edit "$TAG" --draft=false --latest
+
+  cleanup:
+    name: Remove the draft when a build failed
+    needs: [version, build]
+    if: ${{ failure() || cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - name: Delete the draft release
+        run: gh release delete "$TAG" --yes || true

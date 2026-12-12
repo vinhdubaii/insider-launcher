@@ -1,0 +1,250 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { InstanceRow, AccountRow } from "types.slint";
+import { PrimaryButton, GhostButton, InstanceCard } from "components.slint";
+
+// Title and optional subtitle used at the top of every page.
+component PageHeader inherits VerticalLayout {
+    in property <string> title;
+    in property <string> subtitle;
+    spacing: 4px;
+
+    Text {
+        text: root.title;
+        color: Theme.text;
+        font-size: 24px;
+        font-weight: 800;
+    }
+    if root.subtitle != "": Text {
+        text: root.subtitle;
+        color: Theme.text-dim;
+        font-size: 13px;
+    }
+}
+
+// Shown when a list has nothing to display.
+component EmptyHint inherits Rectangle {
+    in property <string> text;
+    height: 120px;
+    border-radius: Theme.radius;
+    background: Theme.surface;
+
+    Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: Theme.text-dim;
+        font-size: 14px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component HomePage inherits VerticalLayout {
+    in property <[InstanceRow]> recent;
+    in property <string> account-name;
+    in property <bool> signed-in;
+    callback play(string);
+    callback stop(string);
+    callback folder(string);
+    callback go-accounts();
+
+    padding: 28px;
+    spacing: 18px;
+
+    PageHeader {
+        title: root.signed-in ? "Welcome back, " + root.account-name : "Welcome to ISL";
+        subtitle: "Insider Minecraft Launcher";
+    }
+
+    if !root.signed-in: Rectangle {
+        height: 72px;
+        border-radius: Theme.radius;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.accent;
+
+        HorizontalLayout {
+            padding: 16px;
+            spacing: 16px;
+
+            Text {
+                text: "Sign in with your Microsoft account to play Minecraft.";
+                color: Theme.text;
+                font-size: 14px;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                PrimaryButton {
+                    text: "Sign in";
+                    clicked => {
+                        root.go-accounts();
+                    }
+                }
+            }
+        }
+    }
+
+    Text {
+        text: "Jump back in";
+        color: Theme.text;
+        font-size: 16px;
+        font-weight: 700;
+    }
+
+    if root.recent.length == 0: EmptyHint {
+        text: "Nothing here yet. Instances you play will show up here.";
+    }
+
+    ScrollView {
+        VerticalLayout {
+            spacing: 10px;
+            for item in root.recent: InstanceCard {
+                info: item;
+                play => {
+                    root.play(item.id);
+                }
+                stop => {
+                    root.stop(item.id);
+                }
+                folder => {
+                    root.folder(item.id);
+                }
+            }
+        }
+    }
+}
+
+export component LibraryPage inherits VerticalLayout {
+    in property <[InstanceRow]> instances;
+    callback play(string);
+    callback stop(string);
+    callback folder(string);
+
+    padding: 28px;
+    spacing: 18px;
+
+    PageHeader {
+        title: "Library";
+        subtitle: root.instances.length + " instances";
+    }
+
+    if root.instances.length == 0: EmptyHint {
+        text: "Your library is empty.";
+    }
+
+    ScrollView {
+        VerticalLayout {
+            spacing: 10px;
+            for item in root.instances: InstanceCard {
+                info: item;
+                play => {
+                    root.play(item.id);
+                }
+                stop => {
+                    root.stop(item.id);
+                }
+                folder => {
+                    root.folder(item.id);
+                }
+            }
+        }
+    }
+}
+
+export component BrowsePage inherits VerticalLayout {
+    padding: 28px;
+    spacing: 18px;
+
+    PageHeader {
+        title: "Browse";
+        subtitle: "Search mods, modpacks, resource packs and shaders on Modrinth";
+    }
+
+    EmptyHint {
+        text: "Browsing Modrinth arrives in the next phase.";
+    }
+}
+
+export component AccountsPage inherits VerticalLayout {
+    in property <[AccountRow]> accounts;
+    callback add-account();
+    callback select(string);
+    callback remove(string);
+
+    padding: 28px;
+    spacing: 18px;
+
+    HorizontalLayout {
+        spacing: 16px;
+
+        PageHeader {
+            title: "Accounts";
+            subtitle: "Minecraft accounts used to launch the game";
+        }
+        VerticalLayout {
+            alignment: start;
+            PrimaryButton {
+                text: "Add account";
+                clicked => {
+                    root.add-account();
+                }
+            }
+        }
+    }
+
+    if root.accounts.length == 0: EmptyHint {
+        text: "No account signed in yet.";
+    }
+
+    ScrollView {
+        VerticalLayout {
+            spacing: 10px;
+
+            for account in root.accounts: Rectangle {
+                height: 60px;
+                border-radius: Theme.radius;
+                background: Theme.surface;
+
+                HorizontalLayout {
+                    padding: 14px;
+                    spacing: 12px;
+
+                    Text {
+                        text: account.name;
+                        color: Theme.text;
+                        font-size: 15px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    if account.active: Text {
+                        text: "Default";
+                        color: Theme.accent;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { }
+                    if !account.active: VerticalLayout {
+                        alignment: center;
+                        GhostButton {
+                            text: "Make default";
+                            clicked => {
+                                root.select(account.id);
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        GhostButton {
+                            text: "Remove";
+                            clicked => {
+                                root.remove(account.id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
