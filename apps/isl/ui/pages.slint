@@ -1,7 +1,7 @@
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView, LineEdit } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { InstanceRow, AccountRow } from "types.slint";
-import { PrimaryButton, GhostButton, InstanceCard } from "components.slint";
+import { InstanceRow, AccountRow, BrowseRow } from "types.slint";
+import { PrimaryButton, GhostButton, InstanceCard, BrowseCard } from "components.slint";
 
 // Title and optional subtitle used at the top of every page.
 component PageHeader inherits VerticalLayout {
@@ -178,16 +178,88 @@ export component LibraryPage inherits VerticalLayout {
 }
 
 export component BrowsePage inherits VerticalLayout {
+    // 0 = mods, 1 = modpacks, 2 = resource packs, 3 = shaders.
+    in-out property <int> kind: 0;
+    in property <[BrowseRow]> results;
+    in property <bool> busy;
+    callback search(string, int);
+    callback install(string);
+
     padding: 28px;
-    spacing: 18px;
+    spacing: 14px;
 
     PageHeader {
         title: "Browse";
         subtitle: "Search mods, modpacks, resource packs and shaders on Modrinth";
     }
 
-    EmptyHint {
-        text: "Browsing Modrinth arrives in the next phase.";
+    HorizontalLayout {
+        spacing: 10px;
+
+        query := LineEdit {
+            placeholder-text: "Search Modrinth";
+            accepted(text) => {
+                root.search(text, root.kind);
+            }
+        }
+        PrimaryButton {
+            text: "Search";
+            clicked => {
+                root.search(query.text, root.kind);
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+
+        for label[index] in ["Mods", "Modpacks", "Resource packs", "Shaders"]: Rectangle {
+            height: 30px;
+            min-width: 90px;
+            border-radius: 15px;
+            border-width: 1px;
+            border-color: root.kind == index ? Theme.accent : Theme.border;
+            background: root.kind == index ? Theme.surface-hover : transparent;
+
+            Text {
+                width: parent.width;
+                height: parent.height;
+                text: label;
+                color: root.kind == index ? Theme.accent : Theme.text;
+                font-size: 13px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.kind = index;
+                    root.search(query.text, index);
+                }
+            }
+        }
+    }
+
+    if root.busy: Text {
+        text: "Searching...";
+        color: Theme.text-dim;
+        font-size: 13px;
+    }
+    if !root.busy && root.results.length == 0: EmptyHint {
+        text: "No results.";
+    }
+
+    ScrollView {
+        VerticalLayout {
+            spacing: 10px;
+            for item in root.results: BrowseCard {
+                info: item;
+                install => {
+                    root.install(item.id);
+                }
+            }
+        }
     }
 }
 

@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { InstanceRow } from "types.slint";
+import { InstanceRow, BrowseRow } from "types.slint";
 
 // Filled accent button. Set `danger` for destructive actions.
 export component PrimaryButton inherits Rectangle {
@@ -228,6 +228,85 @@ export component InstanceCard inherits Rectangle {
                 text: "Folder";
                 clicked => {
                     root.folder();
+                }
+            }
+        }
+    }
+}
+
+// A search result on the Browse page.
+export component BrowseCard inherits Rectangle {
+    in property <BrowseRow> info;
+    callback install();
+
+    height: 88px;
+    border-radius: Theme.radius;
+    background: card-area.has-hover ? Theme.surface-hover : Theme.surface;
+
+    card-area := TouchArea { }
+
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 14px;
+
+        Rectangle {
+            width: 60px;
+            height: 60px;
+            border-radius: 10px;
+            background: Theme.border;
+            clip: true;
+
+            if root.info.has-icon: Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.info.icon;
+                image-fit: cover;
+            }
+            if !root.info.has-icon: Text {
+                width: parent.width;
+                height: parent.height;
+                text: root.info.initial;
+                color: Theme.text-dim;
+                font-size: 24px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            spacing: 3px;
+
+            Text {
+                text: root.info.name;
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 700;
+                overflow: elide;
+            }
+            Text {
+                text: "by " + root.info.author + "  •  " + root.info.downloads + " downloads";
+                color: Theme.text-dim;
+                font-size: 12px;
+                overflow: elide;
+            }
+            Text {
+                text: root.info.summary;
+                color: Theme.text-dim;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            width: 92px;
+
+            PrimaryButton {
+                text: "Install";
+                clicked => {
+                    root.install();
                 }
             }
         }

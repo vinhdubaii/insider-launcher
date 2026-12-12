@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use slint::{Image, ModelRc, VecModel};
 
-use crate::{AccountRow, AppWindow, InstanceRow, format};
+use crate::{AccountRow, AppWindow, BrowseRow, InstanceRow, format};
 
 /// An instance row that can travel between threads.
 #[derive(Clone, Debug)]
@@ -32,12 +32,24 @@ pub struct AccountData {
     pub active: bool,
 }
 
+/// A search result row that can travel between threads.
+#[derive(Clone, Debug)]
+pub struct BrowseData {
+    pub id: String,
+    pub name: String,
+    pub summary: String,
+    pub author: String,
+    pub downloads: String,
+    pub icon: Option<PathBuf>,
+}
+
 /// Everything the UI needs to redraw.
 #[derive(Debug)]
 pub struct Snapshot {
     pub instances: Vec<InstanceData>,
     pub recent: Vec<InstanceData>,
     pub accounts: Vec<AccountData>,
+    pub browse: Vec<BrowseData>,
     pub account_name: String,
     pub signed_in: bool,
 }
@@ -75,6 +87,21 @@ fn to_row(data: InstanceData) -> InstanceRow {
     }
 }
 
+fn to_browse_row(data: BrowseData) -> BrowseRow {
+    let icon = data.icon.as_deref().and_then(load_icon);
+
+    BrowseRow {
+        id: data.id.into(),
+        initial: format::initial(&data.name).into(),
+        name: data.name.into(),
+        summary: data.summary.into(),
+        author: data.author.into(),
+        downloads: data.downloads.into(),
+        has_icon: icon.is_some(),
+        icon: icon.unwrap_or_default(),
+    }
+}
+
 fn rows_model(rows: Vec<InstanceData>) -> ModelRc<InstanceRow> {
     let rows: Vec<InstanceRow> = rows.into_iter().map(to_row).collect();
     ModelRc::new(VecModel::from(rows))
@@ -96,6 +123,10 @@ pub fn apply(ui: &AppWindow, snapshot: Snapshot) {
         })
         .collect();
     ui.set_accounts(ModelRc::new(VecModel::from(accounts)));
+
+    let browse: Vec<BrowseRow> =
+        snapshot.browse.into_iter().map(to_browse_row).collect();
+    ui.set_browse_results(ModelRc::new(VecModel::from(browse)));
 
     ui.set_account_name(snapshot.account_name.into());
     ui.set_signed_in(snapshot.signed_in);

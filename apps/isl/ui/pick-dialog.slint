@@ -1,0 +1,95 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { InstanceRow } from "types.slint";
+import { GhostButton } from "components.slint";
+
+// Asks which instance a mod, resource pack or shader goes into.
+export component PickInstanceDialog inherits Rectangle {
+    in property <bool> open;
+    in property <[InstanceRow]> instances;
+    callback choose(string);
+    callback cancel();
+
+    visible: root.open;
+    background: #000000b0;
+
+    // Swallow clicks so the page below cannot be used while the dialog is open.
+    TouchArea { }
+
+    if root.open: Rectangle {
+        width: min(520px, parent.width - 40px);
+        height: min(460px, parent.height - 60px);
+        border-radius: 14px;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        VerticalLayout {
+            padding: 24px;
+            spacing: 12px;
+
+            Text {
+                text: "Install to which instance?";
+                color: Theme.text;
+                font-size: 20px;
+                font-weight: 800;
+            }
+            if root.instances.length == 0: Text {
+                text: "You have no instance yet. Create one in the Library first.";
+                color: Theme.text-dim;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+
+            ScrollView {
+                VerticalLayout {
+                    spacing: 8px;
+
+                    for item in root.instances: Rectangle {
+                        height: 54px;
+                        border-radius: 8px;
+                        background: pick-area.has-hover ? Theme.surface-hover : Theme.bg;
+
+                        VerticalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            alignment: center;
+                            spacing: 2px;
+
+                            Text {
+                                text: item.name;
+                                color: Theme.text;
+                                font-size: 14px;
+                                font-weight: 700;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: item.detail;
+                                color: Theme.text-dim;
+                                font-size: 11px;
+                                overflow: elide;
+                            }
+                        }
+
+                        pick-area := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.choose(item.id);
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                GhostButton {
+                    text: "Cancel";
+                    clicked => {
+                        root.cancel();
+                    }
+                }
+            }
+        }
+    }
+}

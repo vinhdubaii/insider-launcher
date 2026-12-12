@@ -1,12 +1,13 @@
 import { Theme } from "theme.slint";
-import { InstanceRow, AccountRow } from "types.slint";
+import { InstanceRow, AccountRow, BrowseRow } from "types.slint";
 import { NavItem } from "components.slint";
 import { HomePage, LibraryPage, BrowsePage, AccountsPage } from "pages.slint";
 import { LoginDialog } from "login-dialog.slint";
 import { CreateInstanceDialog } from "create-dialog.slint";
+import { PickInstanceDialog } from "pick-dialog.slint";
 import { ElyLoginDialog } from "ely-login-dialog.slint";
 
-export { InstanceRow, AccountRow }
+export { InstanceRow, AccountRow, BrowseRow }
 
 export component AppWindow inherits Window {
     title: "ISL - Insider Minecraft Launcher";
@@ -52,6 +53,16 @@ export component AppWindow inherits Window {
     callback create-submit(string, string, string);
     callback create-cancel();
     callback import-pack();
+
+    // Browse page and the "which instance" dialog.
+    in property <[BrowseRow]> browse-results;
+    in property <bool> browse-busy: false;
+    in-out property <int> browse-kind: 0;
+    in property <bool> pick-open: false;
+    callback browse-search(string, int);
+    callback browse-install(string);
+    callback pick-choose(string);
+    callback pick-cancel();
 
     callback play(string);
     callback stop(string);
@@ -107,6 +118,9 @@ export component AppWindow inherits Window {
                     selected: root.page == 2;
                     clicked => {
                         root.page = 2;
+                        if (root.browse-results.length == 0) {
+                            root.browse-search("", root.browse-kind);
+                        }
                     }
                 }
                 NavItem {
@@ -172,7 +186,17 @@ export component AppWindow inherits Window {
                         root.open-folder(id);
                     }
                 }
-                if root.page == 2: BrowsePage { }
+                if root.page == 2: BrowsePage {
+                    kind <=> root.browse-kind;
+                    results: root.browse-results;
+                    busy: root.browse-busy;
+                    search(query, kind) => {
+                        root.browse-search(query, kind);
+                    }
+                    install(id) => {
+                        root.browse-install(id);
+                    }
+                }
                 if root.page == 3: AccountsPage {
                     accounts: root.accounts;
                     add-account => {
@@ -251,6 +275,19 @@ export component AppWindow inherits Window {
         }
         cancel => {
             root.create-cancel();
+        }
+    }
+
+    PickInstanceDialog {
+        width: parent.width;
+        height: parent.height;
+        open: root.pick-open;
+        instances: root.instances;
+        choose(id) => {
+            root.pick-choose(id);
+        }
+        cancel => {
+            root.pick-cancel();
         }
     }
 }

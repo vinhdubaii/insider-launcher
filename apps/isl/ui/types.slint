@@ -26,3 +26,16 @@ export struct AccountRow {
     provider: string,
     active: bool,
 }
+
+// One search result on the Browse page.
+export struct BrowseRow {
+    id: string,
+    name: string,
+    summary: string,
+    author: string,
+    // For example "1.2M downloads".
+    downloads: string,
+    initial: string,
+    icon: image,
+    has-icon: bool,
+}

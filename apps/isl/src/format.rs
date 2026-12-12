@@ -40,6 +40,56 @@ pub fn initial(name: &str) -> String {
         .unwrap_or_else(|| "?".to_string())
 }
 
+/// Short count for big numbers: 950 stays "950", 12_300 becomes "12.3K".
+pub fn compact_count(count: i64) -> String {
+    fn trim(value: f64, suffix: &str) -> String {
+        let text = format!("{value:.1}");
+        format!("{}{suffix}", text.strip_suffix(".0").unwrap_or(&text))
+    }
+
+    let count = count.max(0);
+    if count < 1_000 {
+        count.to_string()
+    } else if count < 1_000_000 {
+        trim(count as f64 / 1_000.0, "K")
+    } else if count < 1_000_000_000 {
+        trim(count as f64 / 1_000_000.0, "M")
+    } else {
+        trim(count as f64 / 1_000_000_000.0, "B")
+    }
+}
+
+/// The project type name Modrinth uses for each tab of the Browse page:
+/// 0 = mods, 1 = modpacks, 2 = resource packs, 3 = shaders.
+pub fn project_type(kind: i32) -> &'static str {
+    match kind {
+        1 => "modpack",
+        2 => "resourcepack",
+        3 => "shader",
+        _ => "mod",
+    }
+}
+
+/// Builds the query string of a Modrinth v3 search, the same way the
+/// Modrinth app does. An empty search lists the most downloaded projects.
+pub fn search_key(query: &str, kind: i32) -> String {
+    let query = query.trim();
+    let mut params = url::form_urlencoded::Serializer::new(String::new());
+    params.append_pair("limit", "20");
+    params.append_pair(
+        "index",
+        if query.is_empty() { "downloads" } else { "relevance" },
+    );
+    if !query.is_empty() {
+        params.append_pair("query", query);
+    }
+    params.append_pair(
+        "new_filters",
+        &format!("project_types = `{}`", project_type(kind)),
+    );
+    format!("?{}", params.finish())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -50,6 +100,28 @@ mod tests {
         assert_eq!(played_label(30, Some(Utc::now())), "Less than a minute played");
         assert_eq!(played_label(300, None), "5m played");
         assert_eq!(played_label(3600 * 12 + 60 * 30, None), "12h 30m played");
+    }
+
+    #[test]
+    fn compact_count_shortens_big_numbers() {
+        assert_eq!(compact_count(-5), "0");
+        assert_eq!(compact_count(950), "950");
+        assert_eq!(compact_count(1_000), "1K");
+        assert_eq!(compact_count(12_340), "12.3K");
+        assert_eq!(compact_count(1_260_000), "1.3M");
+        assert_eq!(compact_count(3_000_000_000), "3B");
+    }
+
+    #[test]
+    fn search_key_matches_the_modrinth_app() {
+        assert_eq!(
+            search_key("", 0),
+            "?limit=20&index=downloads&new_filters=project_types+%3D+%60mod%60"
+        );
+        assert_eq!(
+            search_key("  sodium extra ", 3),
+            "?limit=20&index=relevance&query=sodium+extra&new_filters=project_types+%3D+%60shader%60"
+        );
     }
 
     #[test]

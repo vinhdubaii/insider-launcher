@@ -6,7 +6,7 @@
 //! and redrawn as a whole by `render`, which keeps every event handler tiny.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -14,10 +14,12 @@ use chrono::{DateTime, Utc};
 use minecraft_meta_manifest::minecraft::VersionType;
 use slint::{ModelRc, SharedString, VecModel, Weak};
 use theseus::install::{InstallJobSnapshot, InstallJobStatus};
+use theseus::instance::InstallProjectWithDependenciesRequest;
 use theseus::pack::install_from::CreatePackLocation;
 use theseus::prelude::{
-    AccountType, ElyByLogin, InstanceLink, InstanceMetadata,
-    MinecraftLoginFlow, ModLoader, instance, minecraft_auth, process,
+    AccountType, ContentType, ElyByLogin, InstanceLink, InstanceMetadata,
+    MinecraftLoginFlow, ModLoader, ResolutionPreferences, instance,
+    minecraft_auth, process,
 };
 use theseus::{
     AppEvent, EventState, InstancePayloadType, ProcessPayloadType, State,
@@ -25,10 +27,11 @@ use theseus::{
 use tokio::runtime::Handle;
 use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::RecvError;
+use tokio::task::JoinSet;
 use uuid::Uuid;
 
-use crate::view::{self, AccountData, InstanceData, Snapshot};
-use crate::{APP_ID, AppWindow, format, login};
+use crate::view::{self, AccountData, BrowseData, InstanceData, Snapshot};
+use crate::{APP_ID, AppWindow, VERSION, format, login};
 
 /// How many instances the Home page lists under "Jump back in".
 const RECENT_LIMIT: usize = 6;
@@ -39,6 +42,8 @@ struct InstanceItem {
     id: String,
     name: String,
     detail: String,
+    game_version: String,
+    loader: String,
     played_secs: u64,
     last_played: Option<DateTime<Utc>>,
     icon: Option<PathBuf>,
@@ -59,6 +64,8 @@ impl InstanceItem {
             id: inst.id.clone(),
             name: inst.name.clone(),
             detail: format!("{loader} {}", content.game_version),
+            game_version: content.game_version.clone(),
+            loader: content.loader.as_str().to_string(),
             played_secs: inst
                 .submitted_time_played
                 .saturating_add(inst.recent_time_played),
@@ -70,6 +77,45 @@ impl InstanceItem {
             ),
             blocked: metadata.launch_blocked || metadata.quarantined,
         }
+    }
+}
+
+/// One search result from Modrinth.
+#[derive(Clone, Debug)]
+struct BrowseItem {
+    id: String,
+    name: String,
+    summary: String,
+    author: String,
+    downloads: i64,
+    icon_url: Option<String>,
+    /// Downloaded copy of the icon, filled in after the search shows up.
+    icon: Option<PathBuf>,
+    /// Latest version, which is what gets installed for a modpack.
+    version_id: Option<String>,
+}
+
+impl BrowseItem {
+    fn from_hit(hit: &serde_json::Value) -> Option<Self> {
+        let text = |key: &str| {
+            hit.get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        };
+
+        Some(Self {
+            id: text("project_id")?,
+            name: text("name")?,
+            summary: text("summary").unwrap_or_default(),
+            author: text("author").unwrap_or_default(),
+            downloads: hit
+                .get("downloads")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0),
+            icon_url: text("icon_url").filter(|url| !url.is_empty()),
+            icon: None,
+            version_id: text("version_id"),
+        })
     }
 }
 
@@ -86,6 +132,11 @@ struct Data {
     progress: HashMap<String, f32>,
     /// Newest release, used when the version box was left empty.
     latest_release: String,
+    browse: Vec<BrowseItem>,
+    /// Which tab the current results belong to (see `format::project_type`).
+    browse_kind: i32,
+    /// A mod, resource pack or shader waiting for the user to pick an instance.
+    pending_install: Option<String>,
 }
 
 impl Data {
@@ -127,6 +178,9 @@ pub struct Controller {
     /// Bumped when the Ely.by dialog opens or closes, so that a late answer
     /// from an abandoned sign-in cannot reopen it.
     ely_attempt: Arc<AtomicU64>,
+    /// Bumped by every search, so slow answers of old searches are dropped.
+    browse_seq: Arc<AtomicU64>,
+    http: reqwest::Client,
 }
 
 impl Controller {
@@ -137,6 +191,12 @@ impl Controller {
             data: Arc::new(Mutex::new(Data::default())),
             login_flow: Arc::new(tokio::sync::Mutex::new(None)),
             ely_attempt: Arc::new(AtomicU64::new(0)),
+            browse_seq: Arc::new(AtomicU64::new(0)),
+            http: reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(15))
+                .user_agent(format!("ISL/{VERSION}"))
+                .build()
+                .unwrap_or_default(),
         }
     }
 
@@ -164,6 +224,20 @@ impl Controller {
 
         let this = self.clone();
         window.on_login_open_browser(move || this.login_open_browser());
+
+        let this = self.clone();
+        window.on_browse_search(move |query, kind| {
+            this.browse_search(query.to_string(), kind);
+        });
+
+        let this = self.clone();
+        window.on_browse_install(move |id| this.browse_install(id.to_string()));
+
+        let this = self.clone();
+        window.on_pick_choose(move |id| this.pick_choose(id.to_string()));
+
+        let this = self.clone();
+        window.on_pick_cancel(move || this.pick_cancel());
 
         let this = self.clone();
         window.on_create_start(move || this.create_start());
@@ -279,6 +353,19 @@ impl Controller {
             .map(|item| data.row_for(item))
             .collect();
 
+        let browse = data
+            .browse
+            .iter()
+            .map(|item| BrowseData {
+                id: item.id.clone(),
+                name: item.name.clone(),
+                summary: item.summary.clone(),
+                author: item.author.clone(),
+                downloads: format::compact_count(item.downloads),
+                icon: item.icon.clone(),
+            })
+            .collect();
+
         let active = data
             .accounts
             .iter()
@@ -289,6 +376,7 @@ impl Controller {
             instances,
             recent,
             accounts: data.accounts.clone(),
+            browse,
             account_name: active
                 .map(|account| account.name.clone())
                 .unwrap_or_default(),
@@ -415,6 +503,12 @@ impl Controller {
                 | InstancePayloadType::Edited
                 | InstancePayloadType::Removed
                 | InstancePayloadType::Synced => self.reload_instances().await,
+                InstancePayloadType::ContentInstallFinished { .. } => {
+                    self.set_status("Installed.");
+                }
+                InstancePayloadType::ContentInstallFailed {
+                    message, ..
+                } => self.set_status(format!("Install failed: {message}")),
                 _ => {}
             },
             AppEvent::InstallJob(job) => self.on_install_job(&job).await,
@@ -570,6 +664,216 @@ impl Controller {
                 }
             }
             this.reload_accounts().await;
+        });
+    }
+
+    // ------------------------------------------------------------- browse
+
+    fn set_browse_busy(&self, busy: bool) {
+        let _ = self
+            .ui
+            .upgrade_in_event_loop(move |ui| ui.set_browse_busy(busy));
+    }
+
+    fn set_pick(&self, open: bool) {
+        let _ = self.ui.upgrade_in_event_loop(move |ui| ui.set_pick_open(open));
+    }
+
+    fn browse_search(&self, query: String, kind: i32) {
+        let seq = self.browse_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        self.set_browse_busy(true);
+
+        let this = self.clone();
+        self.rt.spawn(async move {
+            this.run_search(&query, kind, seq).await;
+        });
+    }
+
+    async fn run_search(&self, query: &str, kind: i32, seq: u64) {
+        let key = format::search_key(query, kind);
+        let result = theseus::cache::get_search_results_v3(&key, None).await;
+
+        // A newer search started while this one was loading.
+        if self.browse_seq.load(Ordering::SeqCst) != seq {
+            return;
+        }
+
+        match result {
+            Ok(found) => {
+                let items: Vec<BrowseItem> = found
+                    .map(|found| {
+                        found
+                            .result
+                            .hits
+                            .iter()
+                            .filter_map(BrowseItem::from_hit)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                {
+                    let mut data = self.data();
+                    data.browse = items;
+                    data.browse_kind = kind;
+                }
+                self.set_browse_busy(false);
+                self.render();
+                self.fetch_icons(seq).await;
+            }
+            Err(error) => {
+                tracing::warn!("Search failed: {error}");
+                self.set_browse_busy(false);
+                self.set_status(format!("Search failed: {error}"));
+            }
+        }
+    }
+
+    /// Downloads the icons of the current results, a few at a time.
+    async fn fetch_icons(&self, seq: u64) {
+        let targets: Vec<(String, String)> = self
+            .data()
+            .browse
+            .iter()
+            .filter_map(|item| {
+                item.icon_url.clone().map(|url| (item.id.clone(), url))
+            })
+            .collect();
+
+        let dir = std::env::temp_dir().join("isl-icons");
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+
+        let mut tasks = JoinSet::new();
+        for (id, url) in targets {
+            let this = self.clone();
+            let dir = dir.clone();
+            tasks.spawn(async move {
+                if this.browse_seq.load(Ordering::SeqCst) != seq {
+                    return;
+                }
+                let Some(path) = download_icon(&this.http, &url, &dir).await
+                else {
+                    return;
+                };
+
+                let found = {
+                    let mut data = this.data();
+                    match data.browse.iter_mut().find(|item| item.id == id) {
+                        Some(item) => {
+                            item.icon = Some(path);
+                            true
+                        }
+                        None => false,
+                    }
+                };
+                if found && this.browse_seq.load(Ordering::SeqCst) == seq {
+                    this.render();
+                }
+            });
+        }
+        while tasks.join_next().await.is_some() {}
+    }
+
+    /// Modpacks become a new instance, everything else asks for a target.
+    fn browse_install(&self, project_id: String) {
+        let kind = self.data().browse_kind;
+        if kind == 1 {
+            self.install_modpack(project_id);
+        } else {
+            self.data().pending_install = Some(project_id);
+            self.set_pick(true);
+        }
+    }
+
+    fn install_modpack(&self, project_id: String) {
+        let item = self
+            .data()
+            .browse
+            .iter()
+            .find(|item| item.id == project_id)
+            .cloned();
+
+        let this = self.clone();
+        self.rt.spawn(async move {
+            let Some(item) = item else {
+                return;
+            };
+            let Some(version_id) = item.version_id else {
+                this.set_status("This modpack has no version to install.");
+                return;
+            };
+
+            this.set_status(format!("Installing {}...", item.name));
+            let location = CreatePackLocation::FromVersionId {
+                project_id: item.id,
+                version_id,
+                title: item.name,
+                icon_url: item.icon_url,
+            };
+            if let Err(error) =
+                theseus::install::create_modpack_instance(location, None).await
+            {
+                tracing::warn!("Could not install the modpack: {error}");
+                this.set_status(format!("Could not install the modpack: {error}"));
+            }
+        });
+    }
+
+    fn pick_cancel(&self) {
+        self.data().pending_install = None;
+        self.set_pick(false);
+    }
+
+    /// Installs the waiting project into the instance the user picked.
+    fn pick_choose(&self, instance_id: String) {
+        self.set_pick(false);
+
+        let (project, kind, target) = {
+            let mut data = self.data();
+            let project = data.pending_install.take();
+            let target = data
+                .instances
+                .iter()
+                .find(|item| item.id == instance_id)
+                .cloned();
+            (project, data.browse_kind, target)
+        };
+        let (Some(project_id), Some(target)) = (project, target) else {
+            return;
+        };
+
+        let this = self.clone();
+        self.rt.spawn(async move {
+            let content_type = match kind {
+                2 => ContentType::ResourcePack,
+                3 => ContentType::Shader,
+                _ => ContentType::Mod,
+            };
+            // Only mods depend on the loader of the instance.
+            let loaders = if matches!(content_type, ContentType::Mod) {
+                vec![target.loader.clone()]
+            } else {
+                Vec::new()
+            };
+            let request = InstallProjectWithDependenciesRequest {
+                project_id,
+                version_id: None,
+                content_type,
+                selected: ResolutionPreferences {
+                    game_versions: vec![target.game_version.clone()],
+                    loaders,
+                },
+            };
+
+            this.set_status(format!("Installing into {}...", target.name));
+            if let Err(error) =
+                instance::install_project_with_dependencies(&target.id, request)
+                    .await
+            {
+                tracing::warn!("Could not install the project: {error}");
+                this.set_status(format!("Could not install it: {error}"));
+            }
         });
     }
 
@@ -867,4 +1171,54 @@ fn parse_loader(text: &str) -> ModLoader {
         "forge" => ModLoader::Forge,
         _ => ModLoader::Vanilla,
     }
+}
+
+/// Saves a search result icon in `dir` and returns where it is. Icons that
+/// were downloaded before are reused.
+async fn download_icon(
+    http: &reqwest::Client,
+    address: &str,
+    dir: &Path,
+) -> Option<PathBuf> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    // Only pictures served over HTTPS are fetched.
+    let parsed = url::Url::parse(address).ok()?;
+    if parsed.scheme() != "https" {
+        return None;
+    }
+
+    let extension = Path::new(parsed.path())
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .filter(|extension| {
+            extension.len() <= 5
+                && extension.chars().all(|c| c.is_ascii_alphanumeric())
+        })
+        .unwrap_or("png");
+
+    let mut hasher = DefaultHasher::new();
+    address.hash(&mut hasher);
+    let path = dir.join(format!("{:016x}.{extension}", hasher.finish()));
+    if path.exists() {
+        return Some(path);
+    }
+
+    let bytes = http
+        .get(address)
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?
+        .bytes()
+        .await
+        .ok()?;
+    // An icon is a small picture, anything bigger is not worth keeping.
+    if bytes.len() > 5 * 1024 * 1024 {
+        return None;
+    }
+
+    std::fs::write(&path, &bytes).ok()?;
+    Some(path)
 }
