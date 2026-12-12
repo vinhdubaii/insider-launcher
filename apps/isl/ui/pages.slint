@@ -69,7 +69,7 @@ export component HomePage inherits VerticalLayout {
             spacing: 16px;
 
             Text {
-                text: "Sign in with your Microsoft account to play Minecraft.";
+                text: "Sign in with a Microsoft or Ely.by account to play Minecraft.";
                 color: Theme.text;
                 font-size: 14px;
                 vertical-alignment: center;
@@ -121,17 +121,41 @@ export component LibraryPage inherits VerticalLayout {
     callback play(string);
     callback stop(string);
     callback folder(string);
+    callback new-instance();
+    callback import-pack();
 
     padding: 28px;
     spacing: 18px;
 
-    PageHeader {
-        title: "Library";
-        subtitle: root.instances.length + " instances";
+    HorizontalLayout {
+        spacing: 10px;
+
+        PageHeader {
+            title: "Library";
+            subtitle: root.instances.length + " instances";
+        }
+        VerticalLayout {
+            alignment: start;
+            GhostButton {
+                text: "Import .mrpack";
+                clicked => {
+                    root.import-pack();
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: start;
+            PrimaryButton {
+                text: "New instance";
+                clicked => {
+                    root.new-instance();
+                }
+            }
+        }
     }
 
     if root.instances.length == 0: EmptyHint {
-        text: "Your library is empty.";
+        text: "Your library is empty. Create an instance or import a modpack.";
     }
 
     ScrollView {
@@ -170,6 +194,7 @@ export component BrowsePage inherits VerticalLayout {
 export component AccountsPage inherits VerticalLayout {
     in property <[AccountRow]> accounts;
     callback add-account();
+    callback add-elyby-account();
     callback select(string);
     callback remove(string);
 
@@ -185,10 +210,20 @@ export component AccountsPage inherits VerticalLayout {
         }
         VerticalLayout {
             alignment: start;
-            PrimaryButton {
-                text: "Add account";
-                clicked => {
-                    root.add-account();
+            HorizontalLayout {
+                spacing: 10px;
+
+                PrimaryButton {
+                    text: "Add Microsoft";
+                    clicked => {
+                        root.add-account();
+                    }
+                }
+                GhostButton {
+                    text: "Add Ely.by";
+                    clicked => {
+                        root.add-elyby-account();
+                    }
                 }
             }
         }
@@ -216,6 +251,12 @@ export component AccountsPage inherits VerticalLayout {
                         color: Theme.text;
                         font-size: 15px;
                         font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: account.provider;
+                        color: Theme.text-dim;
+                        font-size: 12px;
                         vertical-alignment: center;
                     }
                     if account.active: Text {

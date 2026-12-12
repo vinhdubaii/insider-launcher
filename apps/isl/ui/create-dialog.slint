@@ -1,0 +1,105 @@
+import { LineEdit, ComboBox } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { PrimaryButton, GhostButton } from "components.slint";
+
+// "New instance" window: a name, a Minecraft version and a loader.
+export component CreateInstanceDialog inherits Rectangle {
+    in property <bool> open;
+    // Release versions, newest first. Empty while they are still loading.
+    in property <[string]> game-versions;
+    in property <string> error;
+    in property <bool> busy;
+    callback submit(string, string, string);
+    callback cancel();
+
+    visible: root.open;
+    background: #000000b0;
+
+    // Swallow clicks so the page below cannot be used while the dialog is open.
+    TouchArea { }
+
+    // The content only exists while the dialog is open, so every opening
+    // starts with an empty name.
+    if root.open: Rectangle {
+        width: min(520px, parent.width - 40px);
+        height: dialog-content.preferred-height + 48px;
+        border-radius: 14px;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        dialog-content := VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+
+            Text {
+                text: "New instance";
+                color: Theme.text;
+                font-size: 20px;
+                font-weight: 800;
+            }
+
+            Text {
+                text: "Name";
+                color: Theme.text-dim;
+                font-size: 12px;
+            }
+            name := LineEdit {
+                placeholder-text: "My new instance";
+                enabled: !root.busy;
+            }
+
+            Text {
+                text: "Minecraft version";
+                color: Theme.text-dim;
+                font-size: 12px;
+            }
+            version := ComboBox {
+                model: root.game-versions;
+                enabled: !root.busy && root.game-versions.length > 0;
+            }
+            if root.game-versions.length == 0: Text {
+                text: "Loading versions...";
+                color: Theme.text-dim;
+                font-size: 12px;
+            }
+
+            Text {
+                text: "Loader";
+                color: Theme.text-dim;
+                font-size: 12px;
+            }
+            loader := ComboBox {
+                model: ["Vanilla", "Fabric", "Quilt", "NeoForge", "Forge"];
+                current-index: 0;
+                enabled: !root.busy;
+            }
+
+            if root.error != "": Text {
+                text: root.error;
+                color: Theme.danger;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: end;
+
+                GhostButton {
+                    text: "Cancel";
+                    clicked => {
+                        root.cancel();
+                    }
+                }
+                PrimaryButton {
+                    text: root.busy ? "Creating..." : "Create";
+                    enabled: !root.busy && root.game-versions.length > 0;
+                    clicked => {
+                        root.submit(name.text, version.current-value, loader.current-value);
+                    }
+                }
+            }
+        }
+    }
+}

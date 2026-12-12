@@ -3,6 +3,8 @@ import { InstanceRow, AccountRow } from "types.slint";
 import { NavItem } from "components.slint";
 import { HomePage, LibraryPage, BrowsePage, AccountsPage } from "pages.slint";
 import { LoginDialog } from "login-dialog.slint";
+import { CreateInstanceDialog } from "create-dialog.slint";
+import { ElyLoginDialog } from "ely-login-dialog.slint";
 
 export { InstanceRow, AccountRow }
 
@@ -31,6 +33,25 @@ export component AppWindow inherits Window {
     // 0 = hidden, 1 = waiting for the pasted address, 2 = finishing sign-in.
     in property <int> login-step: 0;
     in property <string> login-error: "";
+
+    // 0 = hidden, 1 = waiting for input, 2 = signing in.
+    in property <int> ely-step: 0;
+    in property <string> ely-error: "";
+    in property <bool> ely-needs-code: false;
+
+    callback ely-start();
+    callback ely-submit(string, string, string);
+    callback ely-cancel();
+
+    // "New instance" dialog.
+    in property <bool> create-open: false;
+    in property <bool> create-busy: false;
+    in property <string> create-error: "";
+    in property <[string]> game-versions;
+    callback create-start();
+    callback create-submit(string, string, string);
+    callback create-cancel();
+    callback import-pack();
 
     callback play(string);
     callback stop(string);
@@ -135,6 +156,12 @@ export component AppWindow inherits Window {
                 }
                 if root.page == 1: LibraryPage {
                     instances: root.instances;
+                    new-instance => {
+                        root.create-start();
+                    }
+                    import-pack => {
+                        root.import-pack();
+                    }
                     play(id) => {
                         root.play(id);
                     }
@@ -150,6 +177,9 @@ export component AppWindow inherits Window {
                     accounts: root.accounts;
                     add-account => {
                         root.login-start();
+                    }
+                    add-elyby-account => {
+                        root.ely-start();
                     }
                     select(id) => {
                         root.account-select(id);
@@ -192,6 +222,35 @@ export component AppWindow inherits Window {
         }
         open-browser => {
             root.login-open-browser();
+        }
+    }
+
+    if root.ely-step != 0: ElyLoginDialog {
+        width: parent.width;
+        height: parent.height;
+        step: root.ely-step;
+        error: root.ely-error;
+        needs-code: root.ely-needs-code;
+        submit(username, password, code) => {
+            root.ely-submit(username, password, code);
+        }
+        cancel => {
+            root.ely-cancel();
+        }
+    }
+
+    CreateInstanceDialog {
+        width: parent.width;
+        height: parent.height;
+        open: root.create-open;
+        game-versions: root.game-versions;
+        error: root.create-error;
+        busy: root.create-busy;
+        submit(name, version, loader) => {
+            root.create-submit(name, version, loader);
+        }
+        cancel => {
+            root.create-cancel();
         }
     }
 }

@@ -11,7 +11,10 @@ publish = false
 
 [dependencies]
 chrono = { workspace = true }
+minecraft-meta-manifest = { workspace = true }
 open = { workspace = true }
+# Native "open file" window. xdg-portal avoids needing GTK on Linux.
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 slint = "1.19"
 theseus = { workspace = true, features = ["events"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }

@@ -7702,7 +7702,9 @@ name = "isl"
 version = "0.0.0-local"
 dependencies = [
  "chrono",
+ "minecraft-meta-manifest",
  "open",
+ "rfd",
  "slint",
  "slint-build",
  "theseus",
@@ -11898,6 +11900,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "pollster"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f3a9f18d041e6d0e102a0a46750538147e5e8992d3b4873aaafee2520b00ce3"
+
+[[package]]
 name = "polycool"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -13381,7 +13389,9 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
+ "pollster",
  "raw-window-handle",
+ "urlencoding",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -16656,6 +16666,7 @@ dependencies = [
  "futures",
  "governor",
  "heck 0.5.0",
+ "hex",
  "hickory-resolver",
  "httpdate",
  "image",

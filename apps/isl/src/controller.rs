@@ -7,15 +7,21 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use chrono::{DateTime, Utc};
-use slint::Weak;
+use minecraft_meta_manifest::minecraft::VersionType;
+use slint::{ModelRc, SharedString, VecModel, Weak};
 use theseus::install::{InstallJobSnapshot, InstallJobStatus};
+use theseus::pack::install_from::CreatePackLocation;
 use theseus::prelude::{
-    InstanceMetadata, MinecraftLoginFlow, instance, minecraft_auth, process,
+    AccountType, ElyByLogin, InstanceLink, InstanceMetadata,
+    MinecraftLoginFlow, ModLoader, instance, minecraft_auth, process,
 };
-use theseus::{AppEvent, EventState, InstancePayloadType, ProcessPayloadType, State};
+use theseus::{
+    AppEvent, EventState, InstancePayloadType, ProcessPayloadType, State,
+};
 use tokio::runtime::Handle;
 use tokio::sync::broadcast::Receiver;
 use tokio::sync::broadcast::error::RecvError;
@@ -53,7 +59,8 @@ impl InstanceItem {
             id: inst.id.clone(),
             name: inst.name.clone(),
             detail: format!("{loader} {}", content.game_version),
-            played_secs: inst.submitted_time_played
+            played_secs: inst
+                .submitted_time_played
                 .saturating_add(inst.recent_time_played),
             last_played: inst.last_played,
             icon: inst.icon_path.as_ref().map(PathBuf::from),
@@ -77,6 +84,8 @@ struct Data {
     launching: HashSet<String>,
     /// Install progress from 0.0 to 1.0 per instance.
     progress: HashMap<String, f32>,
+    /// Newest release, used when the version box was left empty.
+    latest_release: String,
 }
 
 impl Data {
@@ -115,6 +124,9 @@ pub struct Controller {
     data: Arc<Mutex<Data>>,
     /// The Microsoft sign-in attempt that is waiting for its code.
     login_flow: Arc<tokio::sync::Mutex<Option<MinecraftLoginFlow>>>,
+    /// Bumped when the Ely.by dialog opens or closes, so that a late answer
+    /// from an abandoned sign-in cannot reopen it.
+    ely_attempt: Arc<AtomicU64>,
 }
 
 impl Controller {
@@ -124,6 +136,7 @@ impl Controller {
             ui,
             data: Arc::new(Mutex::new(Data::default())),
             login_flow: Arc::new(tokio::sync::Mutex::new(None)),
+            ely_attempt: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -151,6 +164,39 @@ impl Controller {
 
         let this = self.clone();
         window.on_login_open_browser(move || this.login_open_browser());
+
+        let this = self.clone();
+        window.on_create_start(move || this.create_start());
+
+        let this = self.clone();
+        window.on_create_submit(move |name, version, loader| {
+            this.create_submit(
+                name.to_string(),
+                version.to_string(),
+                loader.to_string(),
+            );
+        });
+
+        let this = self.clone();
+        window.on_create_cancel(move || this.set_create(false, "", false));
+
+        let this = self.clone();
+        window.on_import_pack(move || this.import_pack());
+
+        let this = self.clone();
+        window.on_ely_start(move || this.ely_start());
+
+        let this = self.clone();
+        window.on_ely_submit(move |username, password, code| {
+            this.ely_submit(
+                username.to_string(),
+                password.to_string(),
+                code.to_string(),
+            );
+        });
+
+        let this = self.clone();
+        window.on_ely_cancel(move || this.ely_cancel());
 
         let this = self.clone();
         window.on_account_select(move |id| {
@@ -260,9 +306,9 @@ impl Controller {
 
     fn set_status(&self, message: impl Into<String>) {
         let message = message.into();
-        let _ = self
-            .ui
-            .upgrade_in_event_loop(move |ui| ui.set_status_text(message.into()));
+        let _ = self.ui.upgrade_in_event_loop(move |ui| {
+            ui.set_status_text(message.into())
+        });
     }
 
     fn set_starting(&self, starting: bool) {
@@ -276,6 +322,18 @@ impl Controller {
         let _ = self.ui.upgrade_in_event_loop(move |ui| {
             ui.set_login_step(step);
             ui.set_login_error(error.into());
+        });
+    }
+
+    /// `needs_code` of `None` leaves the two-factor field as it is.
+    fn set_ely_login(&self, step: i32, error: &str, needs_code: Option<bool>) {
+        let error = error.to_string();
+        let _ = self.ui.upgrade_in_event_loop(move |ui| {
+            ui.set_ely_step(step);
+            ui.set_ely_error(error.into());
+            if let Some(needs_code) = needs_code {
+                ui.set_ely_needs_code(needs_code);
+            }
         });
     }
 
@@ -302,6 +360,10 @@ impl Controller {
                     .map(|credentials| AccountData {
                         id: credentials.offline_profile.id.to_string(),
                         name: credentials.offline_profile.name.clone(),
+                        provider: match credentials.account_type {
+                            AccountType::Microsoft => "Microsoft",
+                            AccountType::ElyBy => "Ely.by",
+                        },
                         active: credentials.active,
                     })
                     .collect();
@@ -362,6 +424,18 @@ impl Controller {
     }
 
     async fn on_install_job(&self, job: &InstallJobSnapshot) {
+        // A failed install of a brand new instance has no id to show it on, so
+        // report it in the status bar.
+        if matches!(job.status, InstallJobStatus::Failed) {
+            let reason = job
+                .error
+                .as_ref()
+                .map_or("unknown error", |error| error.message.as_str());
+            self.set_status(format!("Install failed: {reason}"));
+        } else if matches!(job.status, InstallJobStatus::Succeeded) {
+            self.set_status("");
+        }
+
         let Some(instance_id) = job.instance_id.clone() else {
             return;
         };
@@ -376,7 +450,8 @@ impl Controller {
                         .filter(|progress| progress.total > 0)
                         .map_or(0.0, |progress| {
                             (progress.current as f64 / progress.total as f64)
-                                .clamp(0.0, 1.0) as f32
+                                .clamp(0.0, 1.0)
+                                as f32
                         });
                     let previous = data.progress.insert(instance_id, fraction);
                     // Redrawing for every tiny step would be wasteful.
@@ -498,6 +573,132 @@ impl Controller {
         });
     }
 
+    // ------------------------------------------------- create and import
+
+    fn set_create(&self, open: bool, error: &str, busy: bool) {
+        let error = error.to_string();
+        let _ = self.ui.upgrade_in_event_loop(move |ui| {
+            ui.set_create_open(open);
+            ui.set_create_error(error.into());
+            ui.set_create_busy(busy);
+        });
+    }
+
+    /// Opens the "New instance" dialog and loads the Minecraft versions.
+    fn create_start(&self) {
+        self.set_create(true, "", false);
+        let this = self.clone();
+        self.rt.spawn(async move {
+            this.load_game_versions().await;
+        });
+    }
+
+    async fn load_game_versions(&self) {
+        match theseus::metadata::get_minecraft_versions().await {
+            Ok(catalog) => {
+                let releases: Vec<String> = catalog
+                    .versions
+                    .iter()
+                    .filter(|version| version.ty == VersionType::Release)
+                    .map(|version| version.id.0.clone())
+                    .collect();
+                self.data().latest_release = catalog.latest.release.0.clone();
+
+                let _ = self.ui.upgrade_in_event_loop(move |ui| {
+                    let names: Vec<SharedString> =
+                        releases.into_iter().map(SharedString::from).collect();
+                    ui.set_game_versions(ModelRc::new(VecModel::from(names)));
+                });
+            }
+            Err(error) => {
+                tracing::warn!("Could not load Minecraft versions: {error}");
+                self.set_create(
+                    true,
+                    &format!("Could not load Minecraft versions: {error}"),
+                    false,
+                );
+            }
+        }
+    }
+
+    fn create_submit(&self, name: String, version: String, loader: String) {
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            self.set_create(true, "Give the instance a name.", false);
+            return;
+        }
+
+        self.set_create(true, "", true);
+        let this = self.clone();
+        self.rt.spawn(async move {
+            let version = if version.is_empty() {
+                this.data().latest_release.clone()
+            } else {
+                version
+            };
+            if version.is_empty() {
+                this.set_create(true, "Pick a Minecraft version.", false);
+                return;
+            }
+
+            let loader = parse_loader(&loader);
+            // Loaders need a version too, "stable" lets theseus pick it.
+            let loader_version = (!matches!(loader, ModLoader::Vanilla))
+                .then(|| "stable".to_string());
+
+            let result = theseus::install::create_instance(
+                name,
+                version,
+                loader,
+                loader_version,
+                None,
+                None,
+                InstanceLink::Unmanaged,
+            )
+            .await;
+
+            match result {
+                // The install runs in the background, the new instance shows
+                // up in the library with a progress bar.
+                Ok(_) => this.set_create(false, "", false),
+                Err(error) => {
+                    tracing::warn!("Could not create the instance: {error}");
+                    this.set_create(
+                        true,
+                        &format!("Could not create the instance: {error}"),
+                        false,
+                    );
+                }
+            }
+        });
+    }
+
+    /// Asks for a `.mrpack` file and installs it as a new instance.
+    fn import_pack(&self) {
+        let this = self.clone();
+        self.rt.spawn(async move {
+            let picked = rfd::AsyncFileDialog::new()
+                .set_title("Import a Modrinth modpack")
+                .add_filter("Modrinth modpack", &["mrpack"])
+                .pick_file()
+                .await;
+            let Some(file) = picked else {
+                return;
+            };
+
+            this.set_status("Importing the modpack...");
+            let location = CreatePackLocation::FromFile {
+                path: file.path().to_path_buf(),
+            };
+            if let Err(error) =
+                theseus::install::create_modpack_instance(location, None).await
+            {
+                tracing::warn!("Could not import the modpack: {error}");
+                this.set_status(format!("Could not import the modpack: {error}"));
+            }
+        });
+    }
+
     // ------------------------------------------------------- Microsoft login
 
     fn login_start(&self) {
@@ -606,5 +807,64 @@ impl Controller {
         self.rt.spawn(async move {
             *this.login_flow.lock().await = None;
         });
+    }
+
+    // ---------------------------------------------------------- Ely.by login
+
+    fn ely_start(&self) {
+        self.ely_attempt.fetch_add(1, Ordering::SeqCst);
+        self.set_ely_login(1, "", Some(false));
+    }
+
+    fn ely_submit(&self, username: String, password: String, code: String) {
+        let attempt = self.ely_attempt.load(Ordering::SeqCst);
+        self.set_ely_login(2, "", None);
+        let this = self.clone();
+        self.rt.spawn(async move {
+            let result = minecraft_auth::login_elyby(
+                &username,
+                &password,
+                Some(code.as_str()),
+            )
+            .await;
+            let abandoned = this.ely_attempt.load(Ordering::SeqCst) != attempt;
+
+            match result {
+                Ok(ElyByLogin::SignedIn(_)) => {
+                    if !abandoned {
+                        this.set_ely_login(0, "", Some(false));
+                    }
+                    this.reload_accounts().await;
+                }
+                Ok(ElyByLogin::TwoFactorRequired) if !abandoned => {
+                    this.set_ely_login(1, "", Some(true));
+                }
+                Err(error) if !abandoned => {
+                    tracing::warn!("Ely.by sign-in failed: {error}");
+                    this.set_ely_login(
+                        1,
+                        &format!("Sign-in failed: {error}"),
+                        None,
+                    );
+                }
+                _ => {}
+            }
+        });
+    }
+
+    fn ely_cancel(&self) {
+        self.ely_attempt.fetch_add(1, Ordering::SeqCst);
+        self.set_ely_login(0, "", Some(false));
+    }
+}
+
+/// Maps the text of the loader box to a loader. Unknown text means vanilla.
+fn parse_loader(text: &str) -> ModLoader {
+    match text.to_lowercase().as_str() {
+        "fabric" => ModLoader::Fabric,
+        "quilt" => ModLoader::Quilt,
+        "neoforge" => ModLoader::NeoForge,
+        "forge" => ModLoader::Forge,
+        _ => ModLoader::Vanilla,
     }
 }
