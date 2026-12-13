@@ -1,0 +1,41 @@
+From ccf09cd41578e503a6c9fe83af717d6d79bafbe4 Mon Sep 17 00:00:00 2001
+From: ISL <isl@example.invalid>
+Date: Sun, 13 Dec 2026 05:38:08 +0000
+Subject: [PATCH] fix(isl): raise the recursion limit and box the event handler
+ for release builds
+
+---
+ apps/isl/src/controller.rs | 4 +++-
+ apps/isl/src/main.rs       | 4 ++++
+ 2 files changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/apps/isl/src/controller.rs b/apps/isl/src/controller.rs
+index fa30e6d..f7536db 100644
+--- a/apps/isl/src/controller.rs
++++ b/apps/isl/src/controller.rs
+@@ -559,7 +559,9 @@ impl Controller {
+     async fn pump_events(self, mut receiver: Receiver<AppEvent>) {
+         loop {
+             match receiver.recv().await {
+-                Ok(event) => self.handle_event(event).await,
++                // Boxed so the size of this loop does not include every future
++                // an event can lead to.
++                Ok(event) => Box::pin(self.handle_event(event)).await,
+                 Err(RecvError::Lagged(skipped)) => {
+                     tracing::warn!("Missed {skipped} events, reloading");
+                     self.reload_instances().await;
+diff --git a/apps/isl/src/main.rs b/apps/isl/src/main.rs
+index 37fc91f..4984018 100644
+--- a/apps/isl/src/main.rs
++++ b/apps/isl/src/main.rs
+@@ -1,3 +1,7 @@
++// The futures of theseus nest deeply, and the event loop awaits them. Without
++// this, release builds stop with "queries overflow the depth limit".
++#![recursion_limit = "256"]
++
+ // Hides the console window on Windows release builds.
+ #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
+ 
+-- 
+2.43.0
+

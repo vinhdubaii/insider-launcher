@@ -559,7 +559,9 @@ impl Controller {
     async fn pump_events(self, mut receiver: Receiver<AppEvent>) {
         loop {
             match receiver.recv().await {
-                Ok(event) => self.handle_event(event).await,
+                // Boxed so the size of this loop does not include every future
+                // an event can lead to.
+                Ok(event) => Box::pin(self.handle_event(event)).await,
                 Err(RecvError::Lagged(skipped)) => {
                     tracing::warn!("Missed {skipped} events, reloading");
                     self.reload_instances().await;

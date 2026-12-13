@@ -1,6 +1,7 @@
-// The async controller tasks nest deeper than the default limit of 128 when
-// the compiler computes their layout, which only release builds reached.
+// The futures of theseus nest deeply, and the event loop awaits them. Without
+// this, release builds stop with "queries overflow the depth limit".
 #![recursion_limit = "256"]
+
 // Hides the console window on Windows release builds.
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
