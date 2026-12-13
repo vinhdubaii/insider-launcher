@@ -122,12 +122,18 @@ export component InstanceCard inherits Rectangle {
     callback play();
     callback stop();
     callback folder();
+    callback open();
 
     height: 76px;
     border-radius: Theme.radius;
     background: card-area.has-hover ? Theme.surface-hover : Theme.surface;
 
-    card-area := TouchArea { }
+    card-area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.open();
+        }
+    }
 
     HorizontalLayout {
         padding: 12px;

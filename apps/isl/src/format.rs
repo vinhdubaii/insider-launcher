@@ -59,6 +59,18 @@ pub fn compact_count(count: i64) -> String {
     }
 }
 
+/// The last `max_bytes` bytes of `text`, cut at a character boundary.
+pub fn tail(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut start = text.len() - max_bytes;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    &text[start..]
+}
+
 /// The project type name Modrinth uses for each tab of the Browse page:
 /// 0 = mods, 1 = modpacks, 2 = resource packs, 3 = shaders.
 pub fn project_type(kind: i32) -> &'static str {
@@ -122,6 +134,14 @@ mod tests {
             search_key("  sodium extra ", 3),
             "?limit=20&index=relevance&query=sodium+extra&new_filters=project_types+%3D+%60shader%60"
         );
+    }
+
+    #[test]
+    fn tail_keeps_the_end_on_a_character_boundary() {
+        assert_eq!(tail("hello", 10), "hello");
+        assert_eq!(tail("hello world", 5), "world");
+        // "é" takes two bytes, cutting inside it must move forward.
+        assert_eq!(tail("aéb", 2), "b");
     }
 
     #[test]

@@ -47,6 +47,7 @@ export component HomePage inherits VerticalLayout {
     callback play(string);
     callback stop(string);
     callback folder(string);
+    callback open(string);
     callback go-accounts();
 
     padding: 28px;
@@ -102,6 +103,9 @@ export component HomePage inherits VerticalLayout {
             spacing: 10px;
             for item in root.recent: InstanceCard {
                 info: item;
+                open => {
+                    root.open(item.id);
+                }
                 play => {
                     root.play(item.id);
                 }
@@ -121,6 +125,7 @@ export component LibraryPage inherits VerticalLayout {
     callback play(string);
     callback stop(string);
     callback folder(string);
+    callback open(string);
     callback new-instance();
     callback import-pack();
 
@@ -163,6 +168,9 @@ export component LibraryPage inherits VerticalLayout {
             spacing: 10px;
             for item in root.instances: InstanceCard {
                 info: item;
+                open => {
+                    root.open(item.id);
+                }
                 play => {
                     root.play(item.id);
                 }

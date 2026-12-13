@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use slint::{Image, ModelRc, StyledText, VecModel};
 
 use crate::{
-    AccountRow, AppWindow, BrowseRow, DocBlock, InstanceRow, ProjectInfo,
-    VersionRow, format,
+    AccountRow, AppWindow, BrowseRow, ContentRow, DocBlock, InstanceRow, LogRow,
+    ProjectInfo, VersionRow, format,
 };
 
 /// An instance row that can travel between threads.
@@ -89,6 +89,34 @@ pub struct ProjectData {
     pub error: String,
 }
 
+/// One installed file of the open instance.
+#[derive(Clone, Debug)]
+pub struct ContentData {
+    pub path: String,
+    pub title: String,
+    pub detail: String,
+    pub enabled: bool,
+    pub has_update: bool,
+    pub locked: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct LogData {
+    pub name: String,
+    pub crash: bool,
+}
+
+/// The instance page.
+#[derive(Debug, Default)]
+pub struct InstancePage {
+    pub info: Option<InstanceData>,
+    pub content: Vec<ContentData>,
+    pub logs: Vec<LogData>,
+    pub log_text: String,
+    pub busy: bool,
+    pub error: String,
+}
+
 /// Everything the UI needs to redraw.
 #[derive(Debug)]
 pub struct Snapshot {
@@ -97,6 +125,7 @@ pub struct Snapshot {
     pub accounts: Vec<AccountData>,
     pub browse: Vec<BrowseData>,
     pub project: ProjectData,
+    pub instance_page: InstancePage,
     pub account_name: String,
     pub signed_in: bool,
 }
@@ -209,6 +238,42 @@ fn apply_project(ui: &AppWindow, project: ProjectData) {
     ui.set_project_error(project.error.into());
 }
 
+fn apply_instance_page(ui: &AppWindow, page: InstancePage) {
+    let info = page.info.map(to_row).unwrap_or_default();
+    ui.set_instance_info(info);
+
+    let content: Vec<ContentRow> = page
+        .content
+        .into_iter()
+        .map(|item| ContentRow {
+            path: item.path.into(),
+            title: item.title.into(),
+            detail: item.detail.into(),
+            enabled: item.enabled,
+            has_update: item.has_update,
+            locked: item.locked,
+        })
+        .collect();
+    ui.set_instance_content(ModelRc::new(VecModel::from(content)));
+
+    let logs: Vec<LogRow> = page
+        .logs
+        .into_iter()
+        .map(|log| LogRow {
+            name: log.name.into(),
+            crash: log.crash,
+        })
+        .collect();
+    ui.set_instance_logs(ModelRc::new(VecModel::from(logs)));
+
+    // Setting the same big text again would reset the scroll position.
+    if ui.get_instance_log_text() != page.log_text.as_str() {
+        ui.set_instance_log_text(page.log_text.into());
+    }
+    ui.set_instance_busy(page.busy);
+    ui.set_instance_error(page.error.into());
+}
+
 fn rows_model(rows: Vec<InstanceData>) -> ModelRc<InstanceRow> {
     let rows: Vec<InstanceRow> = rows.into_iter().map(to_row).collect();
     ModelRc::new(VecModel::from(rows))
@@ -236,6 +301,7 @@ pub fn apply(ui: &AppWindow, snapshot: Snapshot) {
     ui.set_browse_results(ModelRc::new(VecModel::from(browse)));
 
     apply_project(ui, snapshot.project);
+    apply_instance_page(ui, snapshot.instance_page);
 
     ui.set_account_name(snapshot.account_name.into());
     ui.set_signed_in(snapshot.signed_in);

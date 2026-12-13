@@ -15,11 +15,12 @@ use minecraft_meta_manifest::minecraft::VersionType;
 use slint::{ModelRc, SharedString, VecModel, Weak};
 use theseus::install::{InstallJobSnapshot, InstallJobStatus};
 use theseus::instance::InstallProjectWithDependenciesRequest;
+use theseus::logs::LogType;
 use theseus::pack::install_from::CreatePackLocation;
 use theseus::prelude::{
-    AccountType, ContentType, ElyByLogin, InstanceLink, InstanceMetadata,
-    MinecraftLoginFlow, ModLoader, ResolutionPreferences, instance,
-    minecraft_auth, process,
+    AccountType, ContentItem, ContentType, EditInstance, ElyByLogin,
+    InstanceLink, InstanceMetadata, MinecraftLoginFlow, ModLoader,
+    ProjectType, ResolutionPreferences, instance, minecraft_auth, process,
 };
 use theseus::{
     AppEvent, EventState, InstancePayloadType, ProcessPayloadType, State,
@@ -32,8 +33,8 @@ use uuid::Uuid;
 
 use crate::markdown::{self, Block};
 use crate::view::{
-    self, AccountData, BrowseData, DocData, InstanceData, ProjectData, Snapshot,
-    VersionData,
+    self, AccountData, BrowseData, ContentData, DocData, InstanceData,
+    InstancePage, LogData, ProjectData, Snapshot, VersionData,
 };
 use crate::{APP_ID, AppWindow, VERSION, format, login};
 
@@ -162,6 +163,13 @@ struct Data {
     browse_kind: i32,
     pending_install: Option<PendingInstall>,
     project: ProjectState,
+    /// The instance whose page is open.
+    current_instance: Option<String>,
+    instance_content: Vec<ContentData>,
+    instance_logs: Vec<LogData>,
+    log_text: String,
+    instance_busy: bool,
+    instance_error: String,
 }
 
 impl Data {
@@ -260,6 +268,32 @@ impl Controller {
 
         let this = self.clone();
         window.on_browse_install(move |id| this.browse_install(id.to_string()));
+
+        let this = self.clone();
+        window.on_instance_open(move |id| this.instance_open(id.to_string()));
+
+        let this = self.clone();
+        window.on_instance_toggle(move |path| {
+            this.instance_toggle(path.to_string());
+        });
+
+        let this = self.clone();
+        window.on_instance_remove(move |path| {
+            this.instance_remove(path.to_string());
+        });
+
+        let this = self.clone();
+        window.on_instance_select_log(move |name, crash| {
+            this.instance_select_log(name.to_string(), crash);
+        });
+
+        let this = self.clone();
+        window.on_instance_rename(move |name| {
+            this.instance_rename(name.to_string());
+        });
+
+        let this = self.clone();
+        window.on_instance_delete(move || this.instance_delete());
 
         let this = self.clone();
         window.on_project_open(move |id| this.project_open(id.to_string()));
@@ -417,6 +451,20 @@ impl Controller {
             accounts: data.accounts.clone(),
             browse,
             project: data.project.view.clone(),
+            instance_page: InstancePage {
+                info: data
+                    .current_instance
+                    .as_ref()
+                    .and_then(|id| {
+                        data.instances.iter().find(|item| item.id == *id)
+                    })
+                    .map(|item| data.row_for(item)),
+                content: data.instance_content.clone(),
+                logs: data.instance_logs.clone(),
+                log_text: data.log_text.clone(),
+                busy: data.instance_busy,
+                error: data.instance_error.clone(),
+            },
             account_name: active
                 .map(|account| account.name.clone())
                 .unwrap_or_default(),
@@ -538,19 +586,35 @@ impl Controller {
                 }
                 self.render();
             }
-            AppEvent::Instance(payload) => match payload.event {
-                InstancePayloadType::Created
-                | InstancePayloadType::Edited
-                | InstancePayloadType::Removed
-                | InstancePayloadType::Synced => self.reload_instances().await,
-                InstancePayloadType::ContentInstallFinished { .. } => {
-                    self.set_status("Installed.");
+            AppEvent::Instance(payload) => {
+                let id = payload.instance_id;
+                let content_changed = matches!(
+                    payload.event,
+                    InstancePayloadType::Edited
+                        | InstancePayloadType::ContentInstallFinished { .. }
+                );
+
+                match payload.event {
+                    InstancePayloadType::Created
+                    | InstancePayloadType::Edited
+                    | InstancePayloadType::Removed
+                    | InstancePayloadType::Synced => {
+                        self.reload_instances().await;
+                    }
+                    InstancePayloadType::ContentInstallFinished { .. } => {
+                        self.set_status("Installed.");
+                    }
+                    InstancePayloadType::ContentInstallFailed {
+                        message, ..
+                    } => self.set_status(format!("Install failed: {message}")),
+                    _ => {}
                 }
-                InstancePayloadType::ContentInstallFailed {
-                    message, ..
-                } => self.set_status(format!("Install failed: {message}")),
-                _ => {}
-            },
+
+                // Keep the open instance page up to date.
+                if content_changed && self.is_current(&id) {
+                    self.reload_content(&id).await;
+                }
+            }
             AppEvent::InstallJob(job) => self.on_install_job(&job).await,
             AppEvent::Warning(warning) => self.set_status(warning.message),
             _ => {}
@@ -931,6 +995,197 @@ impl Controller {
                 tracing::warn!("Could not install the project: {error}");
                 this.set_status(format!("Could not install it: {error}"));
             }
+        });
+    }
+
+    // ------------------------------------------------------------ instance
+
+    fn is_current(&self, id: &str) -> bool {
+        self.data().current_instance.as_deref() == Some(id)
+    }
+
+    fn current_id(&self) -> Option<String> {
+        self.data().current_instance.clone()
+    }
+
+    fn set_instance_error(&self, message: String) {
+        self.data().instance_error = message;
+        self.render();
+    }
+
+    fn instance_open(&self, id: String) {
+        {
+            let mut data = self.data();
+            data.current_instance = Some(id.clone());
+            data.instance_content.clear();
+            data.instance_logs.clear();
+            data.log_text.clear();
+            data.instance_error.clear();
+            data.instance_busy = true;
+        }
+        self.render();
+
+        let this = self.clone();
+        self.rt.spawn(async move {
+            this.reload_content(&id).await;
+            this.reload_logs(&id).await;
+            this.data().instance_busy = false;
+            this.render();
+        });
+    }
+
+    async fn reload_content(&self, id: &str) {
+        match instance::get_content_items(id, None).await {
+            Ok(items) => {
+                let mut rows: Vec<ContentData> =
+                    items.iter().map(content_row).collect();
+                rows.sort_by_key(|row| row.title.to_lowercase());
+                if self.is_current(id) {
+                    self.data().instance_content = rows;
+                }
+            }
+            Err(error) => {
+                tracing::warn!("Could not list the content: {error}");
+                self.data().instance_error =
+                    format!("Could not list the content: {error}");
+            }
+        }
+        self.render();
+    }
+
+    async fn reload_logs(&self, id: &str) {
+        let logs = match theseus::logs::get_logs(id, Some(true)).await {
+            Ok(logs) => logs,
+            Err(error) => {
+                tracing::warn!("Could not list the logs: {error}");
+                return;
+            }
+        };
+
+        let rows: Vec<LogData> = logs
+            .iter()
+            .take(30)
+            .map(|log| LogData {
+                name: log.filename.clone(),
+                crash: matches!(log.log_type, LogType::CrashReport),
+            })
+            .collect();
+        let first = rows.first().cloned();
+        if self.is_current(id) {
+            self.data().instance_logs = rows;
+        }
+        self.render();
+
+        if let Some(first) = first {
+            self.load_log_text(id, &first.name, first.crash).await;
+        }
+    }
+
+    async fn load_log_text(&self, id: &str, name: &str, crash: bool) {
+        let log_type = if crash {
+            LogType::CrashReport
+        } else {
+            LogType::InfoLog
+        };
+
+        let text = match theseus::logs::get_output_by_filename(id, log_type, name)
+            .await
+        {
+            // The text comes back wrapped in a type that can only be
+            // serialized, which gives it back as a plain JSON string.
+            Ok(output) => serde_json::to_value(&output)
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_string))
+                .unwrap_or_default(),
+            Err(error) => format!("Could not read the log: {error}"),
+        };
+
+        if self.is_current(id) {
+            // Logs get huge, the end is what matters.
+            self.data().log_text = format::tail(&text, 200_000).to_string();
+        }
+        self.render();
+    }
+
+    fn instance_select_log(&self, name: String, crash: bool) {
+        let Some(id) = self.current_id() else {
+            return;
+        };
+        let this = self.clone();
+        self.rt.spawn(async move {
+            this.load_log_text(&id, &name, crash).await;
+        });
+    }
+
+    fn instance_toggle(&self, path: String) {
+        let Some(id) = self.current_id() else {
+            return;
+        };
+        let this = self.clone();
+        self.rt.spawn(async move {
+            if let Err(error) =
+                instance::toggle_disable_project(&id, &path, None).await
+            {
+                tracing::warn!("Could not toggle {path}: {error}");
+                this.set_instance_error(format!("Could not change it: {error}"));
+            }
+            this.reload_content(&id).await;
+        });
+    }
+
+    fn instance_remove(&self, path: String) {
+        let Some(id) = self.current_id() else {
+            return;
+        };
+        let this = self.clone();
+        self.rt.spawn(async move {
+            if let Err(error) = instance::remove_project(&id, &path).await {
+                tracing::warn!("Could not remove {path}: {error}");
+                this.set_instance_error(format!("Could not remove it: {error}"));
+            }
+            this.reload_content(&id).await;
+        });
+    }
+
+    fn instance_rename(&self, name: String) {
+        let name = name.trim().to_string();
+        let Some(id) = self.current_id() else {
+            return;
+        };
+        if name.is_empty() {
+            return;
+        }
+
+        let this = self.clone();
+        self.rt.spawn(async move {
+            let patch = EditInstance {
+                name: Some(name),
+                ..EditInstance::default()
+            };
+            if let Err(error) = instance::edit(&id, patch).await {
+                tracing::warn!("Could not rename: {error}");
+                this.set_instance_error(format!("Could not rename it: {error}"));
+            }
+        });
+    }
+
+    fn instance_delete(&self) {
+        let Some(id) = self.current_id() else {
+            return;
+        };
+        let this = self.clone();
+        self.rt.spawn(async move {
+            match instance::remove(&id).await {
+                Ok(()) => {
+                    this.data().current_instance = None;
+                    this.set_status("Instance deleted.");
+                }
+                Err(error) => {
+                    tracing::warn!("Could not delete {id}: {error}");
+                    this.set_status(format!("Could not delete it: {error}"));
+                }
+            }
+            this.reload_instances().await;
         });
     }
 
@@ -1583,4 +1838,48 @@ fn doc_from_block(block: Block) -> (DocData, Option<String>) {
         Block::Rule => doc.kind = 5,
     }
     (doc, image_url)
+}
+
+/// One installed file of an instance, as the instance page lists it.
+fn content_row(item: &ContentItem) -> ContentData {
+    let title = item
+        .project
+        .as_ref()
+        .map(|project| project.title.clone())
+        .or_else(|| {
+            item.embedded_metadata
+                .as_ref()
+                .and_then(|metadata| metadata.name.clone())
+        })
+        .unwrap_or_else(|| item.file_name.clone());
+
+    let version = item
+        .version
+        .as_ref()
+        .map(|version| version.version_number.clone())
+        .or_else(|| {
+            item.embedded_metadata
+                .as_ref()
+                .and_then(|metadata| metadata.version.clone())
+        });
+
+    let kind = match item.project_type {
+        ProjectType::Mod => "Mod",
+        ProjectType::DataPack => "Data pack",
+        ProjectType::ResourcePack => "Resource pack",
+        ProjectType::ShaderPack => "Shader",
+    };
+    let detail = match version {
+        Some(version) => format!("{version}  •  {kind}"),
+        None => kind.to_string(),
+    };
+
+    ContentData {
+        path: item.file_path.clone(),
+        title,
+        detail,
+        enabled: item.enabled,
+        has_update: item.has_update,
+        locked: item.locked,
+    }
 }

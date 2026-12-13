@@ -85,3 +85,21 @@ export struct VersionRow {
     published: string,
     downloads: string,
 }
+
+// One installed mod, resource pack, data pack or shader of an instance.
+export struct ContentRow {
+    // Path of the file, used to toggle and remove it.
+    path: string,
+    title: string,
+    // Version and kind, for example "0.5.8  •  Mod".
+    detail: string,
+    enabled: bool,
+    has-update: bool,
+    locked: bool,
+}
+
+// One log file of an instance.
+export struct LogRow {
+    name: string,
+    crash: bool,
+}

@@ -1,0 +1,1150 @@
+From 3e43293f6043a29f97d02fec5d16cbc2a6278776 Mon Sep 17 00:00:00 2001
+From: ISL <isl@example.invalid>
+Date: Sun, 13 Dec 2026 01:08:55 +0000
+Subject: [PATCH] feat(isl): instance page with content, logs and settings
+
+---
+ apps/isl/src/controller.rs      | 333 +++++++++++++++++++++++++++--
+ apps/isl/src/format.rs          |  20 ++
+ apps/isl/src/view.rs            |  70 +++++-
+ apps/isl/ui/app.slint           |  71 ++++++-
+ apps/isl/ui/components.slint    |   8 +-
+ apps/isl/ui/instance-page.slint | 364 ++++++++++++++++++++++++++++++++
+ apps/isl/ui/pages.slint         |   8 +
+ apps/isl/ui/types.slint         |  18 ++
+ 8 files changed, 868 insertions(+), 24 deletions(-)
+ create mode 100644 apps/isl/ui/instance-page.slint
+
+diff --git a/apps/isl/src/controller.rs b/apps/isl/src/controller.rs
+index 11b37c8..fa30e6d 100644
+--- a/apps/isl/src/controller.rs
++++ b/apps/isl/src/controller.rs
+@@ -15,11 +15,12 @@ use minecraft_meta_manifest::minecraft::VersionType;
+ use slint::{ModelRc, SharedString, VecModel, Weak};
+ use theseus::install::{InstallJobSnapshot, InstallJobStatus};
+ use theseus::instance::InstallProjectWithDependenciesRequest;
++use theseus::logs::LogType;
+ use theseus::pack::install_from::CreatePackLocation;
+ use theseus::prelude::{
+-    AccountType, ContentType, ElyByLogin, InstanceLink, InstanceMetadata,
+-    MinecraftLoginFlow, ModLoader, ResolutionPreferences, instance,
+-    minecraft_auth, process,
++    AccountType, ContentItem, ContentType, EditInstance, ElyByLogin,
++    InstanceLink, InstanceMetadata, MinecraftLoginFlow, ModLoader,
++    ProjectType, ResolutionPreferences, instance, minecraft_auth, process,
+ };
+ use theseus::{
+     AppEvent, EventState, InstancePayloadType, ProcessPayloadType, State,
+@@ -32,8 +33,8 @@ use uuid::Uuid;
+ 
+ use crate::markdown::{self, Block};
+ use crate::view::{
+-    self, AccountData, BrowseData, DocData, InstanceData, ProjectData, Snapshot,
+-    VersionData,
++    self, AccountData, BrowseData, ContentData, DocData, InstanceData,
++    InstancePage, LogData, ProjectData, Snapshot, VersionData,
+ };
+ use crate::{APP_ID, AppWindow, VERSION, format, login};
+ 
+@@ -162,6 +163,13 @@ struct Data {
+     browse_kind: i32,
+     pending_install: Option<PendingInstall>,
+     project: ProjectState,
++    /// The instance whose page is open.
++    current_instance: Option<String>,
++    instance_content: Vec<ContentData>,
++    instance_logs: Vec<LogData>,
++    log_text: String,
++    instance_busy: bool,
++    instance_error: String,
+ }
+ 
+ impl Data {
+@@ -261,6 +269,32 @@ impl Controller {
+         let this = self.clone();
+         window.on_browse_install(move |id| this.browse_install(id.to_string()));
+ 
++        let this = self.clone();
++        window.on_instance_open(move |id| this.instance_open(id.to_string()));
++
++        let this = self.clone();
++        window.on_instance_toggle(move |path| {
++            this.instance_toggle(path.to_string());
++        });
++
++        let this = self.clone();
++        window.on_instance_remove(move |path| {
++            this.instance_remove(path.to_string());
++        });
++
++        let this = self.clone();
++        window.on_instance_select_log(move |name, crash| {
++            this.instance_select_log(name.to_string(), crash);
++        });
++
++        let this = self.clone();
++        window.on_instance_rename(move |name| {
++            this.instance_rename(name.to_string());
++        });
++
++        let this = self.clone();
++        window.on_instance_delete(move || this.instance_delete());
++
+         let this = self.clone();
+         window.on_project_open(move |id| this.project_open(id.to_string()));
+ 
+@@ -417,6 +451,20 @@ impl Controller {
+             accounts: data.accounts.clone(),
+             browse,
+             project: data.project.view.clone(),
++            instance_page: InstancePage {
++                info: data
++                    .current_instance
++                    .as_ref()
++                    .and_then(|id| {
++                        data.instances.iter().find(|item| item.id == *id)
++                    })
++                    .map(|item| data.row_for(item)),
++                content: data.instance_content.clone(),
++                logs: data.instance_logs.clone(),
++                log_text: data.log_text.clone(),
++                busy: data.instance_busy,
++                error: data.instance_error.clone(),
++            },
+             account_name: active
+                 .map(|account| account.name.clone())
+                 .unwrap_or_default(),
+@@ -538,19 +586,35 @@ impl Controller {
+                 }
+                 self.render();
+             }
+-            AppEvent::Instance(payload) => match payload.event {
+-                InstancePayloadType::Created
+-                | InstancePayloadType::Edited
+-                | InstancePayloadType::Removed
+-                | InstancePayloadType::Synced => self.reload_instances().await,
+-                InstancePayloadType::ContentInstallFinished { .. } => {
+-                    self.set_status("Installed.");
++            AppEvent::Instance(payload) => {
++                let id = payload.instance_id;
++                let content_changed = matches!(
++                    payload.event,
++                    InstancePayloadType::Edited
++                        | InstancePayloadType::ContentInstallFinished { .. }
++                );
++
++                match payload.event {
++                    InstancePayloadType::Created
++                    | InstancePayloadType::Edited
++                    | InstancePayloadType::Removed
++                    | InstancePayloadType::Synced => {
++                        self.reload_instances().await;
++                    }
++                    InstancePayloadType::ContentInstallFinished { .. } => {
++                        self.set_status("Installed.");
++                    }
++                    InstancePayloadType::ContentInstallFailed {
++                        message, ..
++                    } => self.set_status(format!("Install failed: {message}")),
++                    _ => {}
+                 }
+-                InstancePayloadType::ContentInstallFailed {
+-                    message, ..
+-                } => self.set_status(format!("Install failed: {message}")),
+-                _ => {}
+-            },
++
++                // Keep the open instance page up to date.
++                if content_changed && self.is_current(&id) {
++                    self.reload_content(&id).await;
++                }
++            }
+             AppEvent::InstallJob(job) => self.on_install_job(&job).await,
+             AppEvent::Warning(warning) => self.set_status(warning.message),
+             _ => {}
+@@ -934,6 +998,197 @@ impl Controller {
+         });
+     }
+ 
++    // ------------------------------------------------------------ instance
++
++    fn is_current(&self, id: &str) -> bool {
++        self.data().current_instance.as_deref() == Some(id)
++    }
++
++    fn current_id(&self) -> Option<String> {
++        self.data().current_instance.clone()
++    }
++
++    fn set_instance_error(&self, message: String) {
++        self.data().instance_error = message;
++        self.render();
++    }
++
++    fn instance_open(&self, id: String) {
++        {
++            let mut data = self.data();
++            data.current_instance = Some(id.clone());
++            data.instance_content.clear();
++            data.instance_logs.clear();
++            data.log_text.clear();
++            data.instance_error.clear();
++            data.instance_busy = true;
++        }
++        self.render();
++
++        let this = self.clone();
++        self.rt.spawn(async move {
++            this.reload_content(&id).await;
++            this.reload_logs(&id).await;
++            this.data().instance_busy = false;
++            this.render();
++        });
++    }
++
++    async fn reload_content(&self, id: &str) {
++        match instance::get_content_items(id, None).await {
++            Ok(items) => {
++                let mut rows: Vec<ContentData> =
++                    items.iter().map(content_row).collect();
++                rows.sort_by_key(|row| row.title.to_lowercase());
++                if self.is_current(id) {
++                    self.data().instance_content = rows;
++                }
++            }
++            Err(error) => {
++                tracing::warn!("Could not list the content: {error}");
++                self.data().instance_error =
++                    format!("Could not list the content: {error}");
++            }
++        }
++        self.render();
++    }
++
++    async fn reload_logs(&self, id: &str) {
++        let logs = match theseus::logs::get_logs(id, Some(true)).await {
++            Ok(logs) => logs,
++            Err(error) => {
++                tracing::warn!("Could not list the logs: {error}");
++                return;
++            }
++        };
++
++        let rows: Vec<LogData> = logs
++            .iter()
++            .take(30)
++            .map(|log| LogData {
++                name: log.filename.clone(),
++                crash: matches!(log.log_type, LogType::CrashReport),
++            })
++            .collect();
++        let first = rows.first().cloned();
++        if self.is_current(id) {
++            self.data().instance_logs = rows;
++        }
++        self.render();
++
++        if let Some(first) = first {
++            self.load_log_text(id, &first.name, first.crash).await;
++        }
++    }
++
++    async fn load_log_text(&self, id: &str, name: &str, crash: bool) {
++        let log_type = if crash {
++            LogType::CrashReport
++        } else {
++            LogType::InfoLog
++        };
++
++        let text = match theseus::logs::get_output_by_filename(id, log_type, name)
++            .await
++        {
++            // The text comes back wrapped in a type that can only be
++            // serialized, which gives it back as a plain JSON string.
++            Ok(output) => serde_json::to_value(&output)
++                .ok()
++                .and_then(|value| value.as_str().map(str::to_string))
++                .unwrap_or_default(),
++            Err(error) => format!("Could not read the log: {error}"),
++        };
++
++        if self.is_current(id) {
++            // Logs get huge, the end is what matters.
++            self.data().log_text = format::tail(&text, 200_000).to_string();
++        }
++        self.render();
++    }
++
++    fn instance_select_log(&self, name: String, crash: bool) {
++        let Some(id) = self.current_id() else {
++            return;
++        };
++        let this = self.clone();
++        self.rt.spawn(async move {
++            this.load_log_text(&id, &name, crash).await;
++        });
++    }
++
++    fn instance_toggle(&self, path: String) {
++        let Some(id) = self.current_id() else {
++            return;
++        };
++        let this = self.clone();
++        self.rt.spawn(async move {
++            if let Err(error) =
++                instance::toggle_disable_project(&id, &path, None).await
++            {
++                tracing::warn!("Could not toggle {path}: {error}");
++                this.set_instance_error(format!("Could not change it: {error}"));
++            }
++            this.reload_content(&id).await;
++        });
++    }
++
++    fn instance_remove(&self, path: String) {
++        let Some(id) = self.current_id() else {
++            return;
++        };
++        let this = self.clone();
++        self.rt.spawn(async move {
++            if let Err(error) = instance::remove_project(&id, &path).await {
++                tracing::warn!("Could not remove {path}: {error}");
++                this.set_instance_error(format!("Could not remove it: {error}"));
++            }
++            this.reload_content(&id).await;
++        });
++    }
++
++    fn instance_rename(&self, name: String) {
++        let name = name.trim().to_string();
++        let Some(id) = self.current_id() else {
++            return;
++        };
++        if name.is_empty() {
++            return;
++        }
++
++        let this = self.clone();
++        self.rt.spawn(async move {
++            let patch = EditInstance {
++                name: Some(name),
++                ..EditInstance::default()
++            };
++            if let Err(error) = instance::edit(&id, patch).await {
++                tracing::warn!("Could not rename: {error}");
++                this.set_instance_error(format!("Could not rename it: {error}"));
++            }
++        });
++    }
++
++    fn instance_delete(&self) {
++        let Some(id) = self.current_id() else {
++            return;
++        };
++        let this = self.clone();
++        self.rt.spawn(async move {
++            match instance::remove(&id).await {
++                Ok(()) => {
++                    this.data().current_instance = None;
++                    this.set_status("Instance deleted.");
++                }
++                Err(error) => {
++                    tracing::warn!("Could not delete {id}: {error}");
++                    this.set_status(format!("Could not delete it: {error}"));
++                }
++            }
++            this.reload_instances().await;
++        });
++    }
++
+     // ------------------------------------------------------------- project
+ 
+     /// Opens a project from the Browse page.
+@@ -1584,3 +1839,47 @@ fn doc_from_block(block: Block) -> (DocData, Option<String>) {
+     }
+     (doc, image_url)
+ }
++
++/// One installed file of an instance, as the instance page lists it.
++fn content_row(item: &ContentItem) -> ContentData {
++    let title = item
++        .project
++        .as_ref()
++        .map(|project| project.title.clone())
++        .or_else(|| {
++            item.embedded_metadata
++                .as_ref()
++                .and_then(|metadata| metadata.name.clone())
++        })
++        .unwrap_or_else(|| item.file_name.clone());
++
++    let version = item
++        .version
++        .as_ref()
++        .map(|version| version.version_number.clone())
++        .or_else(|| {
++            item.embedded_metadata
++                .as_ref()
++                .and_then(|metadata| metadata.version.clone())
++        });
++
++    let kind = match item.project_type {
++        ProjectType::Mod => "Mod",
++        ProjectType::DataPack => "Data pack",
++        ProjectType::ResourcePack => "Resource pack",
++        ProjectType::ShaderPack => "Shader",
++    };
++    let detail = match version {
++        Some(version) => format!("{version}  •  {kind}"),
++        None => kind.to_string(),
++    };
++
++    ContentData {
++        path: item.file_path.clone(),
++        title,
++        detail,
++        enabled: item.enabled,
++        has_update: item.has_update,
++        locked: item.locked,
++    }
++}
+diff --git a/apps/isl/src/format.rs b/apps/isl/src/format.rs
+index 56ccf93..363ee20 100644
+--- a/apps/isl/src/format.rs
++++ b/apps/isl/src/format.rs
+@@ -59,6 +59,18 @@ pub fn compact_count(count: i64) -> String {
+     }
+ }
+ 
++/// The last `max_bytes` bytes of `text`, cut at a character boundary.
++pub fn tail(text: &str, max_bytes: usize) -> &str {
++    if text.len() <= max_bytes {
++        return text;
++    }
++    let mut start = text.len() - max_bytes;
++    while !text.is_char_boundary(start) {
++        start += 1;
++    }
++    &text[start..]
++}
++
+ /// The project type name Modrinth uses for each tab of the Browse page:
+ /// 0 = mods, 1 = modpacks, 2 = resource packs, 3 = shaders.
+ pub fn project_type(kind: i32) -> &'static str {
+@@ -124,6 +136,14 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn tail_keeps_the_end_on_a_character_boundary() {
++        assert_eq!(tail("hello", 10), "hello");
++        assert_eq!(tail("hello world", 5), "world");
++        // "é" takes two bytes, cutting inside it must move forward.
++        assert_eq!(tail("aéb", 2), "b");
++    }
++
+     #[test]
+     fn capitalize_and_initial() {
+         assert_eq!(capitalize("fabric"), "Fabric");
+diff --git a/apps/isl/src/view.rs b/apps/isl/src/view.rs
+index 7c19d43..5e6e475 100644
+--- a/apps/isl/src/view.rs
++++ b/apps/isl/src/view.rs
+@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
+ use slint::{Image, ModelRc, StyledText, VecModel};
+ 
+ use crate::{
+-    AccountRow, AppWindow, BrowseRow, DocBlock, InstanceRow, ProjectInfo,
+-    VersionRow, format,
++    AccountRow, AppWindow, BrowseRow, ContentRow, DocBlock, InstanceRow, LogRow,
++    ProjectInfo, VersionRow, format,
+ };
+ 
+ /// An instance row that can travel between threads.
+@@ -89,6 +89,34 @@ pub struct ProjectData {
+     pub error: String,
+ }
+ 
++/// One installed file of the open instance.
++#[derive(Clone, Debug)]
++pub struct ContentData {
++    pub path: String,
++    pub title: String,
++    pub detail: String,
++    pub enabled: bool,
++    pub has_update: bool,
++    pub locked: bool,
++}
++
++#[derive(Clone, Debug)]
++pub struct LogData {
++    pub name: String,
++    pub crash: bool,
++}
++
++/// The instance page.
++#[derive(Debug, Default)]
++pub struct InstancePage {
++    pub info: Option<InstanceData>,
++    pub content: Vec<ContentData>,
++    pub logs: Vec<LogData>,
++    pub log_text: String,
++    pub busy: bool,
++    pub error: String,
++}
++
+ /// Everything the UI needs to redraw.
+ #[derive(Debug)]
+ pub struct Snapshot {
+@@ -97,6 +125,7 @@ pub struct Snapshot {
+     pub accounts: Vec<AccountData>,
+     pub browse: Vec<BrowseData>,
+     pub project: ProjectData,
++    pub instance_page: InstancePage,
+     pub account_name: String,
+     pub signed_in: bool,
+ }
+@@ -209,6 +238,42 @@ fn apply_project(ui: &AppWindow, project: ProjectData) {
+     ui.set_project_error(project.error.into());
+ }
+ 
++fn apply_instance_page(ui: &AppWindow, page: InstancePage) {
++    let info = page.info.map(to_row).unwrap_or_default();
++    ui.set_instance_info(info);
++
++    let content: Vec<ContentRow> = page
++        .content
++        .into_iter()
++        .map(|item| ContentRow {
++            path: item.path.into(),
++            title: item.title.into(),
++            detail: item.detail.into(),
++            enabled: item.enabled,
++            has_update: item.has_update,
++            locked: item.locked,
++        })
++        .collect();
++    ui.set_instance_content(ModelRc::new(VecModel::from(content)));
++
++    let logs: Vec<LogRow> = page
++        .logs
++        .into_iter()
++        .map(|log| LogRow {
++            name: log.name.into(),
++            crash: log.crash,
++        })
++        .collect();
++    ui.set_instance_logs(ModelRc::new(VecModel::from(logs)));
++
++    // Setting the same big text again would reset the scroll position.
++    if ui.get_instance_log_text() != page.log_text.as_str() {
++        ui.set_instance_log_text(page.log_text.into());
++    }
++    ui.set_instance_busy(page.busy);
++    ui.set_instance_error(page.error.into());
++}
++
+ fn rows_model(rows: Vec<InstanceData>) -> ModelRc<InstanceRow> {
+     let rows: Vec<InstanceRow> = rows.into_iter().map(to_row).collect();
+     ModelRc::new(VecModel::from(rows))
+@@ -236,6 +301,7 @@ pub fn apply(ui: &AppWindow, snapshot: Snapshot) {
+     ui.set_browse_results(ModelRc::new(VecModel::from(browse)));
+ 
+     apply_project(ui, snapshot.project);
++    apply_instance_page(ui, snapshot.instance_page);
+ 
+     ui.set_account_name(snapshot.account_name.into());
+     ui.set_signed_in(snapshot.signed_in);
+diff --git a/apps/isl/ui/app.slint b/apps/isl/ui/app.slint
+index 29852f4..75333fa 100644
+--- a/apps/isl/ui/app.slint
++++ b/apps/isl/ui/app.slint
+@@ -1,14 +1,15 @@
+ import { Theme } from "theme.slint";
+-import { InstanceRow, AccountRow, BrowseRow, DocBlock, ProjectInfo, VersionRow } from "types.slint";
++import { InstanceRow, AccountRow, BrowseRow, DocBlock, ProjectInfo, VersionRow, ContentRow, LogRow } from "types.slint";
+ import { NavItem } from "components.slint";
+ import { HomePage, LibraryPage, BrowsePage, AccountsPage } from "pages.slint";
+ import { LoginDialog } from "login-dialog.slint";
+ import { CreateInstanceDialog } from "create-dialog.slint";
+ import { PickInstanceDialog } from "pick-dialog.slint";
+ import { ProjectPage } from "project-page.slint";
++import { InstancePage } from "instance-page.slint";
+ import { ElyLoginDialog } from "ely-login-dialog.slint";
+ 
+-export { InstanceRow, AccountRow, BrowseRow, DocBlock, ProjectInfo, VersionRow }
++export { InstanceRow, AccountRow, BrowseRow, DocBlock, ProjectInfo, VersionRow, ContentRow, LogRow }
+ 
+ export component AppWindow inherits Window {
+     title: "ISL - Insider Minecraft Launcher";
+@@ -18,7 +19,7 @@ export component AppWindow inherits Window {
+     preferred-height: 700px;
+     background: Theme.bg;
+ 
+-    // 0 = Home, 1 = Library, 2 = Browse, 3 = Accounts, 4 = Project.
++    // 0 = Home, 1 = Library, 2 = Browse, 3 = Accounts, 4 = Project, 5 = Instance.
+     in-out property <int> page: 0;
+ 
+     in property <[InstanceRow]> instances;
+@@ -65,6 +66,21 @@ export component AppWindow inherits Window {
+     callback pick-choose(string);
+     callback pick-cancel();
+ 
++    // Instance page.
++    in property <InstanceRow> instance-info;
++    in property <[ContentRow]> instance-content;
++    in property <[LogRow]> instance-logs;
++    in-out property <string> instance-log-text: "";
++    in property <bool> instance-busy: false;
++    in property <string> instance-error: "";
++    in-out property <int> instance-tab: 0;
++    callback instance-open(string);
++    callback instance-toggle(string);
++    callback instance-remove(string);
++    callback instance-select-log(string, bool);
++    callback instance-rename(string);
++    callback instance-delete();
++
+     // Project page.
+     in property <ProjectInfo> project-info;
+     in property <[DocBlock]> project-blocks;
+@@ -120,7 +136,7 @@ export component AppWindow inherits Window {
+                 }
+                 NavItem {
+                     text: "Library";
+-                    selected: root.page == 1;
++                    selected: root.page == 1 || root.page == 5;
+                     clicked => {
+                         root.page = 1;
+                     }
+@@ -167,6 +183,11 @@ export component AppWindow inherits Window {
+                     recent: root.recent;
+                     account-name: root.account-name;
+                     signed-in: root.signed-in;
++                    open(id) => {
++                        root.instance-tab = 0;
++                        root.page = 5;
++                        root.instance-open(id);
++                    }
+                     play(id) => {
+                         root.play(id);
+                     }
+@@ -188,6 +209,11 @@ export component AppWindow inherits Window {
+                     import-pack => {
+                         root.import-pack();
+                     }
++                    open(id) => {
++                        root.instance-tab = 0;
++                        root.page = 5;
++                        root.instance-open(id);
++                    }
+                     play(id) => {
+                         root.play(id);
+                     }
+@@ -198,6 +224,43 @@ export component AppWindow inherits Window {
+                         root.open-folder(id);
+                     }
+                 }
++                if root.page == 5: InstancePage {
++                    info: root.instance-info;
++                    content: root.instance-content;
++                    logs: root.instance-logs;
++                    log-text: root.instance-log-text;
++                    busy: root.instance-busy;
++                    error: root.instance-error;
++                    tab <=> root.instance-tab;
++                    back => {
++                        root.page = 1;
++                    }
++                    play => {
++                        root.play(root.instance-info.id);
++                    }
++                    stop => {
++                        root.stop(root.instance-info.id);
++                    }
++                    folder => {
++                        root.open-folder(root.instance-info.id);
++                    }
++                    toggle(path) => {
++                        root.instance-toggle(path);
++                    }
++                    remove(path) => {
++                        root.instance-remove(path);
++                    }
++                    select-log(name, crash) => {
++                        root.instance-select-log(name, crash);
++                    }
++                    rename(name) => {
++                        root.instance-rename(name);
++                    }
++                    delete-instance => {
++                        root.page = 1;
++                        root.instance-delete();
++                    }
++                }
+                 if root.page == 2: BrowsePage {
+                     kind <=> root.browse-kind;
+                     results: root.browse-results;
+diff --git a/apps/isl/ui/components.slint b/apps/isl/ui/components.slint
+index 0b7b464..f8b7180 100644
+--- a/apps/isl/ui/components.slint
++++ b/apps/isl/ui/components.slint
+@@ -122,12 +122,18 @@ export component InstanceCard inherits Rectangle {
+     callback play();
+     callback stop();
+     callback folder();
++    callback open();
+ 
+     height: 76px;
+     border-radius: Theme.radius;
+     background: card-area.has-hover ? Theme.surface-hover : Theme.surface;
+ 
+-    card-area := TouchArea { }
++    card-area := TouchArea {
++        mouse-cursor: pointer;
++        clicked => {
++            root.open();
++        }
++    }
+ 
+     HorizontalLayout {
+         padding: 12px;
+diff --git a/apps/isl/ui/instance-page.slint b/apps/isl/ui/instance-page.slint
+new file mode 100644
+index 0000000..b86ced2
+--- /dev/null
++++ b/apps/isl/ui/instance-page.slint
+@@ -0,0 +1,364 @@
++import { ScrollView, LineEdit, TextEdit, Switch } from "std-widgets.slint";
++import { Theme } from "theme.slint";
++import { InstanceRow, ContentRow, LogRow } from "types.slint";
++import { PrimaryButton, GhostButton, ProgressBar } from "components.slint";
++
++export component InstancePage inherits VerticalLayout {
++    in property <InstanceRow> info;
++    in property <[ContentRow]> content;
++    in property <[LogRow]> logs;
++    in property <string> log-text;
++    in property <bool> busy;
++    in property <string> error;
++    // 0 = content, 1 = logs, 2 = settings.
++    in-out property <int> tab: 0;
++    callback back();
++    callback play();
++    callback stop();
++    callback folder();
++    callback toggle(string);
++    callback remove(string);
++    callback select-log(string, bool);
++    callback rename(string);
++    callback delete-instance();
++
++    // Set by the first click of "Delete instance".
++    property <bool> confirm-delete: false;
++
++    padding: 28px;
++    spacing: 14px;
++
++    HorizontalLayout {
++        alignment: start;
++        GhostButton {
++            text: "Back to library";
++            clicked => {
++                root.back();
++            }
++        }
++    }
++
++    // Header.
++    HorizontalLayout {
++        spacing: 16px;
++
++        Rectangle {
++            width: 84px;
++            height: 84px;
++            border-radius: 14px;
++            background: Theme.border;
++            clip: true;
++
++            if root.info.has-icon: Image {
++                width: parent.width;
++                height: parent.height;
++                source: root.info.icon;
++                image-fit: cover;
++            }
++            if !root.info.has-icon: Text {
++                width: parent.width;
++                height: parent.height;
++                text: root.info.initial;
++                color: Theme.text-dim;
++                font-size: 32px;
++                font-weight: 700;
++                horizontal-alignment: center;
++                vertical-alignment: center;
++            }
++        }
++
++        VerticalLayout {
++            alignment: center;
++            spacing: 4px;
++
++            Text {
++                text: root.info.name;
++                color: Theme.text;
++                font-size: 24px;
++                font-weight: 800;
++                overflow: elide;
++            }
++            Text {
++                text: root.info.detail + "  •  " + root.info.played;
++                color: Theme.text-dim;
++                font-size: 13px;
++                overflow: elide;
++            }
++            if root.info.state == 1 && root.info.progress > 0: VerticalLayout {
++                spacing: 4px;
++                Text {
++                    text: "Installing " + round(root.info.progress * 100) + "%";
++                    color: Theme.text-dim;
++                    font-size: 11px;
++                }
++                ProgressBar {
++                    value: root.info.progress;
++                }
++            }
++        }
++
++        VerticalLayout {
++            alignment: center;
++            width: 110px;
++
++            if root.info.state == 0: PrimaryButton {
++                text: "Play";
++                clicked => {
++                    root.play();
++                }
++            }
++            if root.info.state == 1: PrimaryButton {
++                text: "Starting";
++                enabled: false;
++            }
++            if root.info.state == 2: PrimaryButton {
++                text: "Stop";
++                danger: true;
++                clicked => {
++                    root.stop();
++                }
++            }
++            if root.info.state == 3: PrimaryButton {
++                text: "Unavailable";
++                enabled: false;
++            }
++        }
++        VerticalLayout {
++            alignment: center;
++
++            GhostButton {
++                text: "Folder";
++                clicked => {
++                    root.folder();
++                }
++            }
++        }
++    }
++
++    // Tabs.
++    HorizontalLayout {
++        spacing: 8px;
++        alignment: start;
++
++        for label[index] in ["Content", "Logs", "Settings"]: Rectangle {
++            height: 30px;
++            min-width: 100px;
++            border-radius: 15px;
++            border-width: 1px;
++            border-color: root.tab == index ? Theme.accent : Theme.border;
++            background: root.tab == index ? Theme.surface-hover : transparent;
++
++            Text {
++                width: parent.width;
++                height: parent.height;
++                text: label;
++                color: root.tab == index ? Theme.accent : Theme.text;
++                font-size: 13px;
++                horizontal-alignment: center;
++                vertical-alignment: center;
++            }
++            TouchArea {
++                mouse-cursor: pointer;
++                clicked => {
++                    root.tab = index;
++                    root.confirm-delete = false;
++                }
++            }
++        }
++    }
++
++    if root.busy: Text {
++        text: "Loading...";
++        color: Theme.text-dim;
++        font-size: 13px;
++    }
++    if root.error != "": Text {
++        text: root.error;
++        color: Theme.danger;
++        font-size: 13px;
++        wrap: word-wrap;
++    }
++
++    // Content.
++    if root.tab == 0: VerticalLayout {
++        spacing: 10px;
++
++        if !root.busy && root.content.length == 0: Text {
++            text: "Nothing installed yet. Use Browse to add mods, resource packs or shaders.";
++            color: Theme.text-dim;
++            font-size: 13px;
++        }
++
++        ScrollView {
++            VerticalLayout {
++                spacing: 8px;
++
++                for item in root.content: Rectangle {
++                    height: 58px;
++                    border-radius: Theme.radius;
++                    background: Theme.surface;
++
++                    HorizontalLayout {
++                        padding: 12px;
++                        spacing: 12px;
++
++                        VerticalLayout {
++                            alignment: center;
++                            spacing: 2px;
++
++                            Text {
++                                text: item.title;
++                                color: item.enabled ? Theme.text : Theme.text-dim;
++                                font-size: 14px;
++                                font-weight: 700;
++                                overflow: elide;
++                            }
++                            Text {
++                                text: item.detail + (item.has-update ? "  •  update available" : "") + (item.enabled ? "" : "  •  disabled");
++                                color: Theme.text-dim;
++                                font-size: 11px;
++                                overflow: elide;
++                            }
++                        }
++                        VerticalLayout {
++                            alignment: center;
++                            Switch {
++                                checked: item.enabled;
++                                enabled: !item.locked;
++                                toggled => {
++                                    root.toggle(item.path);
++                                }
++                            }
++                        }
++                        VerticalLayout {
++                            alignment: center;
++                            GhostButton {
++                                text: "Remove";
++                                clicked => {
++                                    root.remove(item.path);
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    // Logs.
++    if root.tab == 1: HorizontalLayout {
++        spacing: 12px;
++
++        VerticalLayout {
++            width: 220px;
++            spacing: 6px;
++
++            if root.logs.length == 0: Text {
++                text: "No logs yet. Launch the game once.";
++                color: Theme.text-dim;
++                font-size: 12px;
++                wrap: word-wrap;
++            }
++            ScrollView {
++                VerticalLayout {
++                    spacing: 6px;
++
++                    for log in root.logs: Rectangle {
++                        height: 34px;
++                        border-radius: 8px;
++                        background: log-area.has-hover ? Theme.surface-hover : Theme.surface;
++
++                        Text {
++                            x: 10px;
++                            width: parent.width - 20px;
++                            height: parent.height;
++                            text: (log.crash ? "Crash: " : "") + log.name;
++                            color: log.crash ? Theme.danger : Theme.text;
++                            font-size: 12px;
++                            vertical-alignment: center;
++                            overflow: elide;
++                        }
++                        log-area := TouchArea {
++                            mouse-cursor: pointer;
++                            clicked => {
++                                root.select-log(log.name, log.crash);
++                            }
++                        }
++                    }
++                }
++            }
++        }
++
++        TextEdit {
++            read-only: true;
++            text: root.log-text;
++            font-size: 12px;
++        }
++    }
++
++    // Settings.
++    if root.tab == 2: VerticalLayout {
++        spacing: 14px;
++        alignment: start;
++
++        Text {
++            text: "Name";
++            color: Theme.text-dim;
++            font-size: 12px;
++        }
++        HorizontalLayout {
++            spacing: 10px;
++
++            new-name := LineEdit {
++                text: root.info.name;
++                accepted(text) => {
++                    root.rename(text);
++                }
++            }
++            PrimaryButton {
++                text: "Rename";
++                enabled: new-name.text != "" && new-name.text != root.info.name;
++                clicked => {
++                    root.rename(new-name.text);
++                }
++            }
++        }
++
++        Rectangle {
++            height: 1px;
++            background: Theme.border;
++        }
++
++        Text {
++            text: "Delete this instance and everything inside it: worlds, mods and settings. This cannot be undone.";
++            color: Theme.text-dim;
++            font-size: 12px;
++            wrap: word-wrap;
++        }
++        HorizontalLayout {
++            spacing: 10px;
++            alignment: start;
++
++            if !root.confirm-delete: GhostButton {
++                text: "Delete instance";
++                clicked => {
++                    root.confirm-delete = true;
++                }
++            }
++            if root.confirm-delete: PrimaryButton {
++                text: "Yes, delete it";
++                danger: true;
++                clicked => {
++                    root.confirm-delete = false;
++                    root.delete-instance();
++                }
++            }
++            if root.confirm-delete: GhostButton {
++                text: "Keep it";
++                clicked => {
++                    root.confirm-delete = false;
++                }
++            }
++        }
++    }
++}
+diff --git a/apps/isl/ui/pages.slint b/apps/isl/ui/pages.slint
+index b4aed2f..7eb1073 100644
+--- a/apps/isl/ui/pages.slint
++++ b/apps/isl/ui/pages.slint
+@@ -47,6 +47,7 @@ export component HomePage inherits VerticalLayout {
+     callback play(string);
+     callback stop(string);
+     callback folder(string);
++    callback open(string);
+     callback go-accounts();
+ 
+     padding: 28px;
+@@ -102,6 +103,9 @@ export component HomePage inherits VerticalLayout {
+             spacing: 10px;
+             for item in root.recent: InstanceCard {
+                 info: item;
++                open => {
++                    root.open(item.id);
++                }
+                 play => {
+                     root.play(item.id);
+                 }
+@@ -121,6 +125,7 @@ export component LibraryPage inherits VerticalLayout {
+     callback play(string);
+     callback stop(string);
+     callback folder(string);
++    callback open(string);
+     callback new-instance();
+     callback import-pack();
+ 
+@@ -163,6 +168,9 @@ export component LibraryPage inherits VerticalLayout {
+             spacing: 10px;
+             for item in root.instances: InstanceCard {
+                 info: item;
++                open => {
++                    root.open(item.id);
++                }
+                 play => {
+                     root.play(item.id);
+                 }
+diff --git a/apps/isl/ui/types.slint b/apps/isl/ui/types.slint
+index 18d2936..f474361 100644
+--- a/apps/isl/ui/types.slint
++++ b/apps/isl/ui/types.slint
+@@ -85,3 +85,21 @@ export struct VersionRow {
+     published: string,
+     downloads: string,
+ }
++
++// One installed mod, resource pack, data pack or shader of an instance.
++export struct ContentRow {
++    // Path of the file, used to toggle and remove it.
++    path: string,
++    title: string,
++    // Version and kind, for example "0.5.8  •  Mod".
++    detail: string,
++    enabled: bool,
++    has-update: bool,
++    locked: bool,
++}
++
++// One log file of an instance.
++export struct LogRow {
++    name: string,
++    crash: bool,
++}
+-- 
+2.43.0
+
