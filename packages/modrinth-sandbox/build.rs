@@ -24,6 +24,16 @@ fn main() {
             .unwrap();
     let jar = out_dir.join(JAR_NAME);
 
+    // CI builds the jar once on Linux, because Gradle fails to start on the
+    // Windows runners.
+    println!("cargo::rerun-if-env-changed=PREBUILT_JARS_DIR");
+    if let Some(dir) = env::var_os("PREBUILT_JARS_DIR") {
+        let prebuilt = Path::new(&dir).join(JAR_NAME);
+        println!("cargo::rerun-if-changed={}", prebuilt.display());
+        fs::copy(&prebuilt, &jar).expect("Failed to copy the prebuilt jar");
+        return;
+    }
+
     let cached_jar = cached_jar_path(&out_dir);
     if let Some(cached_jar) = &cached_jar
         && fs::copy(cached_jar, &jar).is_ok()

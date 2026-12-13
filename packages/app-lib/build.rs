@@ -29,6 +29,18 @@ fn set_env() {
 }
 
 fn build_java_jars() {
+    // CI builds the jars once on Linux, because Gradle fails to start on the
+    // Windows runners.
+    println!("cargo::rerun-if-env-changed=PREBUILT_JARS_DIR");
+    if let Some(dir) = env::var_os("PREBUILT_JARS_DIR") {
+        let dir = PathBuf::from(dir);
+        let jar = dir.join("theseus.jar");
+        assert!(jar.is_file(), "{} does not exist", jar.display());
+        println!("cargo::rerun-if-changed={}", jar.display());
+        println!("cargo::rustc-env=JAVA_JARS_DIR={}", dir.display());
+        return;
+    }
+
     let out_dir =
         dunce::canonicalize(PathBuf::from(env::var_os("OUT_DIR").unwrap()))
             .unwrap();
