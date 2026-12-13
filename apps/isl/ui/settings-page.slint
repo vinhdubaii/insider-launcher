@@ -1,0 +1,181 @@
+import { ScrollView, LineEdit, Switch } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { PrimaryButton, GhostButton } from "components.slint";
+
+// A label with a short explanation, used on every row.
+component Label inherits VerticalLayout {
+    in property <string> title;
+    in property <string> hint;
+    spacing: 2px;
+
+    Text {
+        text: root.title;
+        color: Theme.text;
+        font-size: 14px;
+        font-weight: 700;
+    }
+    if root.hint != "": Text {
+        text: root.hint;
+        color: Theme.text-dim;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+}
+
+export component SettingsPage inherits VerticalLayout {
+    in-out property <string> memory;
+    in-out property <string> java-args;
+    in-out property <string> downloads;
+    in-out property <bool> fullscreen;
+    in-out property <bool> hide-on-start;
+    in-out property <bool> telemetry;
+    in property <string> data-dir;
+    in property <string> version;
+    in property <string> message;
+    callback save();
+    callback open-data-folder();
+
+    padding: 28px;
+    spacing: 14px;
+
+    Text {
+        text: "Settings";
+        color: Theme.text;
+        font-size: 24px;
+        font-weight: 800;
+    }
+
+    ScrollView {
+        VerticalLayout {
+            spacing: 18px;
+
+            Text {
+                text: "Game";
+                color: Theme.accent;
+                font-size: 13px;
+                font-weight: 700;
+            }
+            HorizontalLayout {
+                spacing: 16px;
+                Label {
+                    title: "Memory (MB)";
+                    hint: "The most memory a game may use. 4096 suits most modpacks.";
+                }
+                LineEdit {
+                    width: 140px;
+                    text <=> root.memory;
+                    input-type: number;
+                }
+            }
+            HorizontalLayout {
+                spacing: 16px;
+                Label {
+                    title: "Extra Java arguments";
+                    hint: "Separated by spaces, for example -XX:+UseG1GC.";
+                }
+                LineEdit {
+                    text <=> root.java-args;
+                }
+            }
+            HorizontalLayout {
+                spacing: 16px;
+                Label {
+                    title: "Start the game in fullscreen";
+                }
+                Switch {
+                    checked <=> root.fullscreen;
+                }
+            }
+            HorizontalLayout {
+                spacing: 16px;
+                Label {
+                    title: "Hide the launcher while playing";
+                }
+                Switch {
+                    checked <=> root.hide-on-start;
+                }
+            }
+
+            Text {
+                text: "Downloads";
+                color: Theme.accent;
+                font-size: 13px;
+                font-weight: 700;
+            }
+            HorizontalLayout {
+                spacing: 16px;
+                Label {
+                    title: "Parallel downloads";
+                    hint: "Lower it if your connection struggles.";
+                }
+                LineEdit {
+                    width: 140px;
+                    text <=> root.downloads;
+                    input-type: number;
+                }
+            }
+
+            Text {
+                text: "Privacy";
+                color: Theme.accent;
+                font-size: 13px;
+                font-weight: 700;
+            }
+            HorizontalLayout {
+                spacing: 16px;
+                Label {
+                    title: "Send anonymous usage statistics to Modrinth";
+                    hint: "Off by default. ISL is not made by Modrinth, so nothing is sent unless you turn this on.";
+                }
+                Switch {
+                    checked <=> root.telemetry;
+                }
+            }
+
+            Text {
+                text: "About";
+                color: Theme.accent;
+                font-size: 13px;
+                font-weight: 700;
+            }
+            Text {
+                text: "ISL - Insider Minecraft Launcher, version " + root.version;
+                color: Theme.text-dim;
+                font-size: 12px;
+            }
+            if root.data-dir != "": Text {
+                text: "Data folder: " + root.data-dir;
+                color: Theme.text-dim;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                alignment: start;
+                GhostButton {
+                    text: "Open data folder";
+                    clicked => {
+                        root.open-data-folder();
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 14px;
+                alignment: start;
+
+                PrimaryButton {
+                    text: "Save";
+                    clicked => {
+                        root.save();
+                    }
+                }
+                if root.message != "": Text {
+                    text: root.message;
+                    color: Theme.text-dim;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}

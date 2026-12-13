@@ -270,6 +270,23 @@ impl Controller {
         window.on_browse_install(move |id| this.browse_install(id.to_string()));
 
         let this = self.clone();
+        window.on_settings_save(
+            move |memory, java_args, downloads, fullscreen, hide, telemetry| {
+                this.settings_save(
+                    memory.to_string(),
+                    java_args.to_string(),
+                    downloads.to_string(),
+                    fullscreen,
+                    hide,
+                    telemetry,
+                );
+            },
+        );
+
+        let this = self.clone();
+        window.on_open_data_folder(move || this.open_data_folder());
+
+        let this = self.clone();
         window.on_instance_open(move |id| this.instance_open(id.to_string()));
 
         let this = self.clone();
@@ -391,6 +408,7 @@ impl Controller {
 
         self.reload_accounts().await;
         self.reload_instances().await;
+        self.reload_settings().await;
         Ok(())
     }
 
@@ -996,6 +1014,119 @@ impl Controller {
             {
                 tracing::warn!("Could not install the project: {error}");
                 this.set_status(format!("Could not install it: {error}"));
+            }
+        });
+    }
+
+    // ------------------------------------------------------------ settings
+
+    fn set_settings_message(&self, message: &str) {
+        let message = message.to_string();
+        let _ = self
+            .ui
+            .upgrade_in_event_loop(move |ui| ui.set_settings_message(message.into()));
+    }
+
+    /// Fills the Settings page with what theseus has stored.
+    async fn reload_settings(&self) {
+        let data_dir = theseus::settings::default_app_directory()
+            .await
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
+
+        match theseus::settings::get().await {
+            Ok(settings) => {
+                let memory = settings.memory.maximum.to_string();
+                let java_args = settings.extra_launch_args.join(" ");
+                let downloads = settings.max_concurrent_downloads.to_string();
+                let fullscreen = settings.force_fullscreen;
+                let hide = settings.hide_on_process_start;
+                let telemetry = settings.telemetry;
+
+                let _ = self.ui.upgrade_in_event_loop(move |ui| {
+                    ui.set_settings_memory(memory.into());
+                    ui.set_settings_java_args(java_args.into());
+                    ui.set_settings_downloads(downloads.into());
+                    ui.set_settings_fullscreen(fullscreen);
+                    ui.set_settings_hide_on_start(hide);
+                    ui.set_settings_telemetry(telemetry);
+                    ui.set_settings_data_dir(data_dir.into());
+                });
+            }
+            Err(error) => {
+                tracing::warn!("Could not load the settings: {error}");
+                self.set_status(format!("Could not load the settings: {error}"));
+            }
+        }
+    }
+
+    fn settings_save(
+        &self,
+        memory: String,
+        java_args: String,
+        downloads: String,
+        fullscreen: bool,
+        hide: bool,
+        telemetry: bool,
+    ) {
+        let this = self.clone();
+        self.rt.spawn(async move {
+            let Ok(memory) = memory.trim().parse::<u32>() else {
+                this.set_settings_message("Memory must be a number of MB.");
+                return;
+            };
+            if !(512..=65_536).contains(&memory) {
+                this.set_settings_message("Memory must be between 512 and 65536 MB.");
+                return;
+            }
+            let Ok(downloads) = downloads.trim().parse::<usize>() else {
+                this.set_settings_message("Parallel downloads must be a number.");
+                return;
+            };
+            if !(1..=32).contains(&downloads) {
+                this.set_settings_message("Parallel downloads must be between 1 and 32.");
+                return;
+            }
+
+            let result = async {
+                let mut settings = theseus::settings::get().await?;
+                settings.memory.maximum = memory;
+                settings.extra_launch_args = java_args
+                    .split_whitespace()
+                    .map(str::to_string)
+                    .collect();
+                settings.max_concurrent_downloads = downloads;
+                settings.force_fullscreen = fullscreen;
+                settings.hide_on_process_start = hide;
+                settings.telemetry = telemetry;
+                // ISL shows no ads.
+                settings.personalized_ads = false;
+                theseus::settings::set(settings).await
+            }
+            .await;
+
+            match result {
+                Ok(()) => this.set_settings_message("Saved."),
+                Err(error) => {
+                    tracing::warn!("Could not save the settings: {error}");
+                    this.set_settings_message(&format!("Could not save: {error}"));
+                }
+            }
+        });
+    }
+
+    fn open_data_folder(&self) {
+        let this = self.clone();
+        self.rt.spawn(async move {
+            match theseus::settings::default_app_directory().await {
+                Ok(path) => {
+                    if let Err(error) = open::that_detached(&path) {
+                        this.set_status(format!("Could not open the folder: {error}"));
+                    }
+                }
+                Err(error) => {
+                    this.set_status(format!("Could not find the data folder: {error}"));
+                }
             }
         });
     }

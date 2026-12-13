@@ -1,0 +1,484 @@
+From 09bfe74770b2a2202604ce8c4c29b7d4cef82af9 Mon Sep 17 00:00:00 2001
+From: ISL <isl@example.invalid>
+Date: Sun, 13 Dec 2026 10:56:33 +0000
+Subject: [PATCH] feat(isl): settings page, privacy defaults and an ISL user
+ agent
+
+---
+ apps/isl/src/controller.rs                    | 131 +++++++++++++
+ apps/isl/ui/app.slint                         |  47 ++++-
+ apps/isl/ui/settings-page.slint               | 181 ++++++++++++++++++
+ .../20261213000000_isl-privacy-defaults.sql   |   3 +
+ packages/app-lib/src/lib.rs                   |  13 +-
+ 5 files changed, 370 insertions(+), 5 deletions(-)
+ create mode 100644 apps/isl/ui/settings-page.slint
+ create mode 100644 packages/app-lib/migrations/20261213000000_isl-privacy-defaults.sql
+
+diff --git a/apps/isl/src/controller.rs b/apps/isl/src/controller.rs
+index f7536db..1542af4 100644
+--- a/apps/isl/src/controller.rs
++++ b/apps/isl/src/controller.rs
+@@ -269,6 +269,23 @@ impl Controller {
+         let this = self.clone();
+         window.on_browse_install(move |id| this.browse_install(id.to_string()));
+ 
++        let this = self.clone();
++        window.on_settings_save(
++            move |memory, java_args, downloads, fullscreen, hide, telemetry| {
++                this.settings_save(
++                    memory.to_string(),
++                    java_args.to_string(),
++                    downloads.to_string(),
++                    fullscreen,
++                    hide,
++                    telemetry,
++                );
++            },
++        );
++
++        let this = self.clone();
++        window.on_open_data_folder(move || this.open_data_folder());
++
+         let this = self.clone();
+         window.on_instance_open(move |id| this.instance_open(id.to_string()));
+ 
+@@ -391,6 +408,7 @@ impl Controller {
+ 
+         self.reload_accounts().await;
+         self.reload_instances().await;
++        self.reload_settings().await;
+         Ok(())
+     }
+ 
+@@ -1000,6 +1018,119 @@ impl Controller {
+         });
+     }
+ 
++    // ------------------------------------------------------------ settings
++
++    fn set_settings_message(&self, message: &str) {
++        let message = message.to_string();
++        let _ = self
++            .ui
++            .upgrade_in_event_loop(move |ui| ui.set_settings_message(message.into()));
++    }
++
++    /// Fills the Settings page with what theseus has stored.
++    async fn reload_settings(&self) {
++        let data_dir = theseus::settings::default_app_directory()
++            .await
++            .map(|path| path.display().to_string())
++            .unwrap_or_default();
++
++        match theseus::settings::get().await {
++            Ok(settings) => {
++                let memory = settings.memory.maximum.to_string();
++                let java_args = settings.extra_launch_args.join(" ");
++                let downloads = settings.max_concurrent_downloads.to_string();
++                let fullscreen = settings.force_fullscreen;
++                let hide = settings.hide_on_process_start;
++                let telemetry = settings.telemetry;
++
++                let _ = self.ui.upgrade_in_event_loop(move |ui| {
++                    ui.set_settings_memory(memory.into());
++                    ui.set_settings_java_args(java_args.into());
++                    ui.set_settings_downloads(downloads.into());
++                    ui.set_settings_fullscreen(fullscreen);
++                    ui.set_settings_hide_on_start(hide);
++                    ui.set_settings_telemetry(telemetry);
++                    ui.set_settings_data_dir(data_dir.into());
++                });
++            }
++            Err(error) => {
++                tracing::warn!("Could not load the settings: {error}");
++                self.set_status(format!("Could not load the settings: {error}"));
++            }
++        }
++    }
++
++    fn settings_save(
++        &self,
++        memory: String,
++        java_args: String,
++        downloads: String,
++        fullscreen: bool,
++        hide: bool,
++        telemetry: bool,
++    ) {
++        let this = self.clone();
++        self.rt.spawn(async move {
++            let Ok(memory) = memory.trim().parse::<u32>() else {
++                this.set_settings_message("Memory must be a number of MB.");
++                return;
++            };
++            if !(512..=65_536).contains(&memory) {
++                this.set_settings_message("Memory must be between 512 and 65536 MB.");
++                return;
++            }
++            let Ok(downloads) = downloads.trim().parse::<usize>() else {
++                this.set_settings_message("Parallel downloads must be a number.");
++                return;
++            };
++            if !(1..=32).contains(&downloads) {
++                this.set_settings_message("Parallel downloads must be between 1 and 32.");
++                return;
++            }
++
++            let result = async {
++                let mut settings = theseus::settings::get().await?;
++                settings.memory.maximum = memory;
++                settings.extra_launch_args = java_args
++                    .split_whitespace()
++                    .map(str::to_string)
++                    .collect();
++                settings.max_concurrent_downloads = downloads;
++                settings.force_fullscreen = fullscreen;
++                settings.hide_on_process_start = hide;
++                settings.telemetry = telemetry;
++                // ISL shows no ads.
++                settings.personalized_ads = false;
++                theseus::settings::set(settings).await
++            }
++            .await;
++
++            match result {
++                Ok(()) => this.set_settings_message("Saved."),
++                Err(error) => {
++                    tracing::warn!("Could not save the settings: {error}");
++                    this.set_settings_message(&format!("Could not save: {error}"));
++                }
++            }
++        });
++    }
++
++    fn open_data_folder(&self) {
++        let this = self.clone();
++        self.rt.spawn(async move {
++            match theseus::settings::default_app_directory().await {
++                Ok(path) => {
++                    if let Err(error) = open::that_detached(&path) {
++                        this.set_status(format!("Could not open the folder: {error}"));
++                    }
++                }
++                Err(error) => {
++                    this.set_status(format!("Could not find the data folder: {error}"));
++                }
++            }
++        });
++    }
++
+     // ------------------------------------------------------------ instance
+ 
+     fn is_current(&self, id: &str) -> bool {
+diff --git a/apps/isl/ui/app.slint b/apps/isl/ui/app.slint
+index 75333fa..3437745 100644
+--- a/apps/isl/ui/app.slint
++++ b/apps/isl/ui/app.slint
+@@ -7,6 +7,7 @@ import { CreateInstanceDialog } from "create-dialog.slint";
+ import { PickInstanceDialog } from "pick-dialog.slint";
+ import { ProjectPage } from "project-page.slint";
+ import { InstancePage } from "instance-page.slint";
++import { SettingsPage } from "settings-page.slint";
+ import { ElyLoginDialog } from "ely-login-dialog.slint";
+ 
+ export { InstanceRow, AccountRow, BrowseRow, DocBlock, ProjectInfo, VersionRow, ContentRow, LogRow }
+@@ -19,7 +20,8 @@ export component AppWindow inherits Window {
+     preferred-height: 700px;
+     background: Theme.bg;
+ 
+-    // 0 = Home, 1 = Library, 2 = Browse, 3 = Accounts, 4 = Project, 5 = Instance.
++    // 0 = Home, 1 = Library, 2 = Browse, 3 = Accounts, 4 = Project, 5 = Instance,
++    // 6 = Settings.
+     in-out property <int> page: 0;
+ 
+     in property <[InstanceRow]> instances;
+@@ -66,6 +68,18 @@ export component AppWindow inherits Window {
+     callback pick-choose(string);
+     callback pick-cancel();
+ 
++    // Settings page.
++    in-out property <string> settings-memory: "";
++    in-out property <string> settings-java-args: "";
++    in-out property <string> settings-downloads: "";
++    in-out property <bool> settings-fullscreen: false;
++    in-out property <bool> settings-hide-on-start: false;
++    in-out property <bool> settings-telemetry: false;
++    in property <string> settings-data-dir: "";
++    in property <string> settings-message: "";
++    callback settings-save(string, string, string, bool, bool, bool);
++    callback open-data-folder();
++
+     // Instance page.
+     in property <InstanceRow> instance-info;
+     in property <[ContentRow]> instance-content;
+@@ -158,6 +172,13 @@ export component AppWindow inherits Window {
+                         root.page = 3;
+                     }
+                 }
++                NavItem {
++                    text: "Settings";
++                    selected: root.page == 6;
++                    clicked => {
++                        root.page = 6;
++                    }
++                }
+ 
+                 Rectangle { }
+ 
+@@ -224,6 +245,30 @@ export component AppWindow inherits Window {
+                         root.open-folder(id);
+                     }
+                 }
++                if root.page == 6: SettingsPage {
++                    memory <=> root.settings-memory;
++                    java-args <=> root.settings-java-args;
++                    downloads <=> root.settings-downloads;
++                    fullscreen <=> root.settings-fullscreen;
++                    hide-on-start <=> root.settings-hide-on-start;
++                    telemetry <=> root.settings-telemetry;
++                    data-dir: root.settings-data-dir;
++                    version: root.app-version;
++                    message: root.settings-message;
++                    save => {
++                        root.settings-save(
++                            root.settings-memory,
++                            root.settings-java-args,
++                            root.settings-downloads,
++                            root.settings-fullscreen,
++                            root.settings-hide-on-start,
++                            root.settings-telemetry,
++                        );
++                    }
++                    open-data-folder => {
++                        root.open-data-folder();
++                    }
++                }
+                 if root.page == 5: InstancePage {
+                     info: root.instance-info;
+                     content: root.instance-content;
+diff --git a/apps/isl/ui/settings-page.slint b/apps/isl/ui/settings-page.slint
+new file mode 100644
+index 0000000..9310d41
+--- /dev/null
++++ b/apps/isl/ui/settings-page.slint
+@@ -0,0 +1,181 @@
++import { ScrollView, LineEdit, Switch } from "std-widgets.slint";
++import { Theme } from "theme.slint";
++import { PrimaryButton, GhostButton } from "components.slint";
++
++// A label with a short explanation, used on every row.
++component Label inherits VerticalLayout {
++    in property <string> title;
++    in property <string> hint;
++    spacing: 2px;
++
++    Text {
++        text: root.title;
++        color: Theme.text;
++        font-size: 14px;
++        font-weight: 700;
++    }
++    if root.hint != "": Text {
++        text: root.hint;
++        color: Theme.text-dim;
++        font-size: 12px;
++        wrap: word-wrap;
++    }
++}
++
++export component SettingsPage inherits VerticalLayout {
++    in-out property <string> memory;
++    in-out property <string> java-args;
++    in-out property <string> downloads;
++    in-out property <bool> fullscreen;
++    in-out property <bool> hide-on-start;
++    in-out property <bool> telemetry;
++    in property <string> data-dir;
++    in property <string> version;
++    in property <string> message;
++    callback save();
++    callback open-data-folder();
++
++    padding: 28px;
++    spacing: 14px;
++
++    Text {
++        text: "Settings";
++        color: Theme.text;
++        font-size: 24px;
++        font-weight: 800;
++    }
++
++    ScrollView {
++        VerticalLayout {
++            spacing: 18px;
++
++            Text {
++                text: "Game";
++                color: Theme.accent;
++                font-size: 13px;
++                font-weight: 700;
++            }
++            HorizontalLayout {
++                spacing: 16px;
++                Label {
++                    title: "Memory (MB)";
++                    hint: "The most memory a game may use. 4096 suits most modpacks.";
++                }
++                LineEdit {
++                    width: 140px;
++                    text <=> root.memory;
++                    input-type: number;
++                }
++            }
++            HorizontalLayout {
++                spacing: 16px;
++                Label {
++                    title: "Extra Java arguments";
++                    hint: "Separated by spaces, for example -XX:+UseG1GC.";
++                }
++                LineEdit {
++                    text <=> root.java-args;
++                }
++            }
++            HorizontalLayout {
++                spacing: 16px;
++                Label {
++                    title: "Start the game in fullscreen";
++                }
++                Switch {
++                    checked <=> root.fullscreen;
++                }
++            }
++            HorizontalLayout {
++                spacing: 16px;
++                Label {
++                    title: "Hide the launcher while playing";
++                }
++                Switch {
++                    checked <=> root.hide-on-start;
++                }
++            }
++
++            Text {
++                text: "Downloads";
++                color: Theme.accent;
++                font-size: 13px;
++                font-weight: 700;
++            }
++            HorizontalLayout {
++                spacing: 16px;
++                Label {
++                    title: "Parallel downloads";
++                    hint: "Lower it if your connection struggles.";
++                }
++                LineEdit {
++                    width: 140px;
++                    text <=> root.downloads;
++                    input-type: number;
++                }
++            }
++
++            Text {
++                text: "Privacy";
++                color: Theme.accent;
++                font-size: 13px;
++                font-weight: 700;
++            }
++            HorizontalLayout {
++                spacing: 16px;
++                Label {
++                    title: "Send anonymous usage statistics to Modrinth";
++                    hint: "Off by default. ISL is not made by Modrinth, so nothing is sent unless you turn this on.";
++                }
++                Switch {
++                    checked <=> root.telemetry;
++                }
++            }
++
++            Text {
++                text: "About";
++                color: Theme.accent;
++                font-size: 13px;
++                font-weight: 700;
++            }
++            Text {
++                text: "ISL - Insider Minecraft Launcher, version " + root.version;
++                color: Theme.text-dim;
++                font-size: 12px;
++            }
++            if root.data-dir != "": Text {
++                text: "Data folder: " + root.data-dir;
++                color: Theme.text-dim;
++                font-size: 12px;
++                wrap: word-wrap;
++            }
++            HorizontalLayout {
++                alignment: start;
++                GhostButton {
++                    text: "Open data folder";
++                    clicked => {
++                        root.open-data-folder();
++                    }
++                }
++            }
++
++            HorizontalLayout {
++                spacing: 14px;
++                alignment: start;
++
++                PrimaryButton {
++                    text: "Save";
++                    clicked => {
++                        root.save();
++                    }
++                }
++                if root.message != "": Text {
++                    text: root.message;
++                    color: Theme.text-dim;
++                    font-size: 13px;
++                    vertical-alignment: center;
++                }
++            }
++        }
++    }
++}
+diff --git a/packages/app-lib/migrations/20261213000000_isl-privacy-defaults.sql b/packages/app-lib/migrations/20261213000000_isl-privacy-defaults.sql
+new file mode 100644
+index 0000000..a19fccd
+--- /dev/null
++++ b/packages/app-lib/migrations/20261213000000_isl-privacy-defaults.sql
+@@ -0,0 +1,3 @@
++-- ISL is not the Modrinth app. It does not send usage statistics to Modrinth
++-- unless the user turns them on in Settings.
++UPDATE settings SET telemetry = FALSE, personalized_ads = FALSE WHERE id = 0;
+diff --git a/packages/app-lib/src/lib.rs b/packages/app-lib/src/lib.rs
+index 620bbce..01ccd65 100644
+--- a/packages/app-lib/src/lib.rs
++++ b/packages/app-lib/src/lib.rs
+@@ -39,13 +39,18 @@ pub fn install_crypto_provider() {
+     let _ = rustls::crypto::ring::default_provider().install_default();
+ }
+ 
++/// How this launcher introduces itself to Modrinth and other services.
++///
++/// ISL is not the Modrinth app, so it must not use the Modrinth app's name or
++/// support address: Modrinth counts requests by this name.
+ pub fn launcher_user_agent() -> String {
+-    const LAUNCHER_BASE_USER_AGENT: &str =
+-        concat!("modrinth/theseus/", env!("CARGO_PKG_VERSION"),);
++    const VERSION: &str = match option_env!("ISL_VERSION") {
++        Some(version) => version,
++        None => env!("CARGO_PKG_VERSION"),
++    };
+ 
+     format!(
+-        "{} ({}; support@modrinth.com)",
+-        LAUNCHER_BASE_USER_AGENT,
++        "ISL/{VERSION} ({}; https://github.com/vinhdubaii/insider-launcher)",
+         std::env::consts::OS
+     )
+ }
+-- 
+2.43.0
+

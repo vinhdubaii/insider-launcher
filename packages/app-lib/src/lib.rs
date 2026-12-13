@@ -39,13 +39,18 @@ pub fn install_crypto_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
+/// How this launcher introduces itself to Modrinth and other services.
+///
+/// ISL is not the Modrinth app, so it must not use the Modrinth app's name or
+/// support address: Modrinth counts requests by this name.
 pub fn launcher_user_agent() -> String {
-    const LAUNCHER_BASE_USER_AGENT: &str =
-        concat!("modrinth/theseus/", env!("CARGO_PKG_VERSION"),);
+    const VERSION: &str = match option_env!("ISL_VERSION") {
+        Some(version) => version,
+        None => env!("CARGO_PKG_VERSION"),
+    };
 
     format!(
-        "{} ({}; support@modrinth.com)",
-        LAUNCHER_BASE_USER_AGENT,
+        "ISL/{VERSION} ({}; https://github.com/vinhdubaii/insider-launcher)",
         std::env::consts::OS
     )
 }

@@ -7,6 +7,7 @@ import { CreateInstanceDialog } from "create-dialog.slint";
 import { PickInstanceDialog } from "pick-dialog.slint";
 import { ProjectPage } from "project-page.slint";
 import { InstancePage } from "instance-page.slint";
+import { SettingsPage } from "settings-page.slint";
 import { ElyLoginDialog } from "ely-login-dialog.slint";
 
 export { InstanceRow, AccountRow, BrowseRow, DocBlock, ProjectInfo, VersionRow, ContentRow, LogRow }
@@ -19,7 +20,8 @@ export component AppWindow inherits Window {
     preferred-height: 700px;
     background: Theme.bg;
 
-    // 0 = Home, 1 = Library, 2 = Browse, 3 = Accounts, 4 = Project, 5 = Instance.
+    // 0 = Home, 1 = Library, 2 = Browse, 3 = Accounts, 4 = Project, 5 = Instance,
+    // 6 = Settings.
     in-out property <int> page: 0;
 
     in property <[InstanceRow]> instances;
@@ -65,6 +67,18 @@ export component AppWindow inherits Window {
     callback browse-install(string);
     callback pick-choose(string);
     callback pick-cancel();
+
+    // Settings page.
+    in-out property <string> settings-memory: "";
+    in-out property <string> settings-java-args: "";
+    in-out property <string> settings-downloads: "";
+    in-out property <bool> settings-fullscreen: false;
+    in-out property <bool> settings-hide-on-start: false;
+    in-out property <bool> settings-telemetry: false;
+    in property <string> settings-data-dir: "";
+    in property <string> settings-message: "";
+    callback settings-save(string, string, string, bool, bool, bool);
+    callback open-data-folder();
 
     // Instance page.
     in property <InstanceRow> instance-info;
@@ -158,6 +172,13 @@ export component AppWindow inherits Window {
                         root.page = 3;
                     }
                 }
+                NavItem {
+                    text: "Settings";
+                    selected: root.page == 6;
+                    clicked => {
+                        root.page = 6;
+                    }
+                }
 
                 Rectangle { }
 
@@ -222,6 +243,30 @@ export component AppWindow inherits Window {
                     }
                     folder(id) => {
                         root.open-folder(id);
+                    }
+                }
+                if root.page == 6: SettingsPage {
+                    memory <=> root.settings-memory;
+                    java-args <=> root.settings-java-args;
+                    downloads <=> root.settings-downloads;
+                    fullscreen <=> root.settings-fullscreen;
+                    hide-on-start <=> root.settings-hide-on-start;
+                    telemetry <=> root.settings-telemetry;
+                    data-dir: root.settings-data-dir;
+                    version: root.app-version;
+                    message: root.settings-message;
+                    save => {
+                        root.settings-save(
+                            root.settings-memory,
+                            root.settings-java-args,
+                            root.settings-downloads,
+                            root.settings-fullscreen,
+                            root.settings-hide-on-start,
+                            root.settings-telemetry,
+                        );
+                    }
+                    open-data-folder => {
+                        root.open-data-folder();
                     }
                 }
                 if root.page == 5: InstancePage {
