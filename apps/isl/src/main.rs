@@ -1,3 +1,6 @@
+// The async controller tasks nest deeper than the default limit of 128 when
+// the compiler computes their layout, which only release builds reached.
+#![recursion_limit = "256"]
 // Hides the console window on Windows release builds.
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
