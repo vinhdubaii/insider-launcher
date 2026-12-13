@@ -103,3 +103,15 @@ export struct LogRow {
     name: string,
     crash: bool,
 }
+
+// A singleplayer world or a saved server of an instance.
+export struct WorldRow {
+    // Folder name of a world or address of a server.
+    id: string,
+    name: string,
+    // For example "Singleplayer  •  Survival  •  last played 2026-12-10".
+    detail: string,
+    server: bool,
+    // The world is open in a running game.
+    locked: bool,
+}

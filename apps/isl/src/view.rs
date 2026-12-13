@@ -11,7 +11,7 @@ use slint::{Image, ModelRc, StyledText, VecModel};
 
 use crate::{
     AccountRow, AppWindow, BrowseRow, ContentRow, DocBlock, InstanceRow, LogRow,
-    ProjectInfo, VersionRow, format,
+    ProjectInfo, VersionRow, WorldRow, format,
 };
 
 /// An instance row that can travel between threads.
@@ -100,6 +100,16 @@ pub struct ContentData {
     pub locked: bool,
 }
 
+/// A singleplayer world or a saved server.
+#[derive(Clone, Debug)]
+pub struct WorldData {
+    pub id: String,
+    pub name: String,
+    pub detail: String,
+    pub server: bool,
+    pub locked: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct LogData {
     pub name: String,
@@ -112,6 +122,7 @@ pub struct InstancePage {
     pub info: Option<InstanceData>,
     pub content: Vec<ContentData>,
     pub logs: Vec<LogData>,
+    pub worlds: Vec<WorldData>,
     pub log_text: String,
     pub busy: bool,
     pub error: String,
@@ -265,6 +276,19 @@ fn apply_instance_page(ui: &AppWindow, page: InstancePage) {
         })
         .collect();
     ui.set_instance_logs(ModelRc::new(VecModel::from(logs)));
+
+    let worlds: Vec<WorldRow> = page
+        .worlds
+        .into_iter()
+        .map(|world| WorldRow {
+            id: world.id.into(),
+            name: world.name.into(),
+            detail: world.detail.into(),
+            server: world.server,
+            locked: world.locked,
+        })
+        .collect();
+    ui.set_instance_worlds(ModelRc::new(VecModel::from(worlds)));
 
     // Setting the same big text again would reset the scroll position.
     if ui.get_instance_log_text() != page.log_text.as_str() {

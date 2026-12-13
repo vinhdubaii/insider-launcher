@@ -17,6 +17,8 @@ use theseus::install::{InstallJobSnapshot, InstallJobStatus};
 use theseus::instance::InstallProjectWithDependenciesRequest;
 use theseus::logs::LogType;
 use theseus::pack::install_from::CreatePackLocation;
+use theseus::server_address::ServerAddress;
+use theseus::worlds::{SingleplayerGameMode, WorldDetails};
 use theseus::prelude::{
     AccountType, ContentItem, ContentType, EditInstance, ElyByLogin,
     InstanceLink, InstanceMetadata, MinecraftLoginFlow, ModLoader,
@@ -34,7 +36,7 @@ use uuid::Uuid;
 use crate::markdown::{self, Block};
 use crate::view::{
     self, AccountData, BrowseData, ContentData, DocData, InstanceData,
-    InstancePage, LogData, ProjectData, Snapshot, VersionData,
+    InstancePage, LogData, ProjectData, Snapshot, VersionData, WorldData,
 };
 use crate::{APP_ID, AppWindow, VERSION, format, login};
 
@@ -167,6 +169,7 @@ struct Data {
     current_instance: Option<String>,
     instance_content: Vec<ContentData>,
     instance_logs: Vec<LogData>,
+    instance_worlds: Vec<WorldData>,
     log_text: String,
     instance_busy: bool,
     instance_error: String,
@@ -297,6 +300,19 @@ impl Controller {
         let this = self.clone();
         window.on_instance_remove(move |path| {
             this.instance_remove(path.to_string());
+        });
+
+        let this = self.clone();
+        window.on_instance_update(move |path| {
+            this.instance_update(path.to_string());
+        });
+
+        let this = self.clone();
+        window.on_instance_update_all(move || this.instance_update_all());
+
+        let this = self.clone();
+        window.on_instance_play_world(move |id, server| {
+            this.instance_play_world(id.to_string(), server);
         });
 
         let this = self.clone();
@@ -479,6 +495,7 @@ impl Controller {
                     .map(|item| data.row_for(item)),
                 content: data.instance_content.clone(),
                 logs: data.instance_logs.clone(),
+                worlds: data.instance_worlds.clone(),
                 log_text: data.log_text.clone(),
                 busy: data.instance_busy,
                 error: data.instance_error.clone(),
@@ -695,14 +712,18 @@ impl Controller {
     // -------------------------------------------------------------- actions
 
     fn play(&self, id: String) {
+        self.launch(id, instance::QuickPlayType::None);
+    }
+
+    /// Starts the game, straight into a world or server when asked to.
+    fn launch(&self, id: String, quick_play: instance::QuickPlayType) {
         let this = self.clone();
         self.rt.spawn(async move {
             this.set_status("");
             this.data().launching.insert(id.clone());
             this.render();
 
-            let result =
-                instance::run(&id, instance::QuickPlayType::None).await;
+            let result = instance::run(&id, quick_play).await;
 
             match result {
                 Ok(launched) => {
@@ -1152,6 +1173,7 @@ impl Controller {
             data.current_instance = Some(id.clone());
             data.instance_content.clear();
             data.instance_logs.clear();
+            data.instance_worlds.clear();
             data.log_text.clear();
             data.instance_error.clear();
             data.instance_busy = true;
@@ -1161,6 +1183,7 @@ impl Controller {
         let this = self.clone();
         self.rt.spawn(async move {
             this.reload_content(&id).await;
+            this.reload_worlds(&id).await;
             this.reload_logs(&id).await;
             this.data().instance_busy = false;
             this.render();
@@ -1238,6 +1261,94 @@ impl Controller {
             self.data().log_text = format::tail(&text, 200_000).to_string();
         }
         self.render();
+    }
+
+    async fn reload_worlds(&self, id: &str) {
+        match theseus::worlds::get_instance_worlds(id).await {
+            Ok(worlds) => {
+                let mut rows: Vec<WorldData> =
+                    worlds.iter().map(world_row).collect();
+                // Newest first is what people look for.
+                rows.sort_by_key(|row| std::cmp::Reverse(row.detail.clone()));
+                if self.is_current(id) {
+                    self.data().instance_worlds = rows;
+                }
+            }
+            Err(error) => {
+                tracing::warn!("Could not list the worlds: {error}");
+            }
+        }
+        self.render();
+    }
+
+    fn instance_play_world(&self, world: String, server: bool) {
+        let Some(id) = self.current_id() else {
+            return;
+        };
+        let quick_play = if server {
+            instance::QuickPlayType::Server(ServerAddress::Unresolved(world))
+        } else {
+            instance::QuickPlayType::Singleplayer(world)
+        };
+        self.launch(id, quick_play);
+    }
+
+    fn instance_update(&self, path: String) {
+        let Some(id) = self.current_id() else {
+            return;
+        };
+        let this = self.clone();
+        self.rt.spawn(async move {
+            this.set_status("Updating...");
+            match instance::update_project(&id, &path, None).await {
+                Ok(_) => this.set_status("Updated."),
+                Err(error) => {
+                    tracing::warn!("Could not update {path}: {error}");
+                    this.set_instance_error(format!("Could not update it: {error}"));
+                }
+            }
+            this.reload_content(&id).await;
+        });
+    }
+
+    /// Updates every file that has a newer version.
+    fn instance_update_all(&self) {
+        let Some(id) = self.current_id() else {
+            return;
+        };
+        let paths: Vec<String> = self
+            .data()
+            .instance_content
+            .iter()
+            .filter(|item| item.has_update)
+            .map(|item| item.path.clone())
+            .collect();
+        if paths.is_empty() {
+            self.set_status("Everything is up to date.");
+            return;
+        }
+
+        let this = self.clone();
+        self.rt.spawn(async move {
+            let total = paths.len();
+            let mut failed = 0;
+            for (index, path) in paths.iter().enumerate() {
+                this.set_status(format!("Updating {} of {total}...", index + 1));
+                if let Err(error) =
+                    instance::update_project(&id, path, Some(true)).await
+                {
+                    tracing::warn!("Could not update {path}: {error}");
+                    failed += 1;
+                }
+            }
+
+            if failed == 0 {
+                this.set_status(format!("Updated {total} files."));
+            } else {
+                this.set_status(format!("{failed} of {total} updates failed."));
+            }
+            this.reload_content(&id).await;
+        });
     }
 
     fn instance_select_log(&self, name: String, crash: bool) {
@@ -2014,5 +2125,44 @@ fn content_row(item: &ContentItem) -> ContentData {
         enabled: item.enabled,
         has_update: item.has_update,
         locked: item.locked,
+    }
+}
+
+/// One world or server of an instance, as the instance page lists it.
+fn world_row(world: &theseus::worlds::World) -> WorldData {
+    let played = world
+        .last_played
+        .map(|time| format!("  •  last played {}", time.format("%Y-%m-%d")))
+        .unwrap_or_default();
+
+    match &world.details {
+        WorldDetails::Singleplayer {
+            path,
+            game_mode,
+            hardcore,
+            locked,
+        } => {
+            let mode = match game_mode {
+                SingleplayerGameMode::Survival => "Survival",
+                SingleplayerGameMode::Creative => "Creative",
+                SingleplayerGameMode::Adventure => "Adventure",
+                SingleplayerGameMode::Spectator => "Spectator",
+            };
+            let hardcore = if *hardcore { "  •  Hardcore" } else { "" };
+            WorldData {
+                id: path.clone(),
+                name: world.name.clone(),
+                detail: format!("Singleplayer  •  {mode}{hardcore}{played}"),
+                server: false,
+                locked: *locked,
+            }
+        }
+        WorldDetails::Server { address, .. } => WorldData {
+            id: address.clone(),
+            name: world.name.clone(),
+            detail: format!("Server  •  {address}{played}"),
+            server: true,
+            locked: false,
+        },
     }
 }

@@ -1,0 +1,542 @@
+From 4ea78b49b0947f2a2f8fcdb26e8ca0e132b4761b Mon Sep 17 00:00:00 2001
+From: ISL <isl@example.invalid>
+Date: Sun, 13 Dec 2026 23:25:25 +0000
+Subject: [PATCH] feat(isl): worlds tab and mod updates on the instance page
+
+---
+ apps/isl/src/controller.rs      | 156 +++++++++++++++++++++++++++++++-
+ apps/isl/src/view.rs            |  26 +++++-
+ apps/isl/ui/app.slint           |  18 +++-
+ apps/isl/ui/instance-page.slint |  91 ++++++++++++++++++-
+ apps/isl/ui/types.slint         |  12 +++
+ 5 files changed, 292 insertions(+), 11 deletions(-)
+
+diff --git a/apps/isl/src/controller.rs b/apps/isl/src/controller.rs
+index 1542af4..f94794e 100644
+--- a/apps/isl/src/controller.rs
++++ b/apps/isl/src/controller.rs
+@@ -17,6 +17,8 @@ use theseus::install::{InstallJobSnapshot, InstallJobStatus};
+ use theseus::instance::InstallProjectWithDependenciesRequest;
+ use theseus::logs::LogType;
+ use theseus::pack::install_from::CreatePackLocation;
++use theseus::server_address::ServerAddress;
++use theseus::worlds::{SingleplayerGameMode, WorldDetails};
+ use theseus::prelude::{
+     AccountType, ContentItem, ContentType, EditInstance, ElyByLogin,
+     InstanceLink, InstanceMetadata, MinecraftLoginFlow, ModLoader,
+@@ -34,7 +36,7 @@ use uuid::Uuid;
+ use crate::markdown::{self, Block};
+ use crate::view::{
+     self, AccountData, BrowseData, ContentData, DocData, InstanceData,
+-    InstancePage, LogData, ProjectData, Snapshot, VersionData,
++    InstancePage, LogData, ProjectData, Snapshot, VersionData, WorldData,
+ };
+ use crate::{APP_ID, AppWindow, VERSION, format, login};
+ 
+@@ -167,6 +169,7 @@ struct Data {
+     current_instance: Option<String>,
+     instance_content: Vec<ContentData>,
+     instance_logs: Vec<LogData>,
++    instance_worlds: Vec<WorldData>,
+     log_text: String,
+     instance_busy: bool,
+     instance_error: String,
+@@ -299,6 +302,19 @@ impl Controller {
+             this.instance_remove(path.to_string());
+         });
+ 
++        let this = self.clone();
++        window.on_instance_update(move |path| {
++            this.instance_update(path.to_string());
++        });
++
++        let this = self.clone();
++        window.on_instance_update_all(move || this.instance_update_all());
++
++        let this = self.clone();
++        window.on_instance_play_world(move |id, server| {
++            this.instance_play_world(id.to_string(), server);
++        });
++
+         let this = self.clone();
+         window.on_instance_select_log(move |name, crash| {
+             this.instance_select_log(name.to_string(), crash);
+@@ -479,6 +495,7 @@ impl Controller {
+                     .map(|item| data.row_for(item)),
+                 content: data.instance_content.clone(),
+                 logs: data.instance_logs.clone(),
++                worlds: data.instance_worlds.clone(),
+                 log_text: data.log_text.clone(),
+                 busy: data.instance_busy,
+                 error: data.instance_error.clone(),
+@@ -695,14 +712,18 @@ impl Controller {
+     // -------------------------------------------------------------- actions
+ 
+     fn play(&self, id: String) {
++        self.launch(id, instance::QuickPlayType::None);
++    }
++
++    /// Starts the game, straight into a world or server when asked to.
++    fn launch(&self, id: String, quick_play: instance::QuickPlayType) {
+         let this = self.clone();
+         self.rt.spawn(async move {
+             this.set_status("");
+             this.data().launching.insert(id.clone());
+             this.render();
+ 
+-            let result =
+-                instance::run(&id, instance::QuickPlayType::None).await;
++            let result = instance::run(&id, quick_play).await;
+ 
+             match result {
+                 Ok(launched) => {
+@@ -1152,6 +1173,7 @@ impl Controller {
+             data.current_instance = Some(id.clone());
+             data.instance_content.clear();
+             data.instance_logs.clear();
++            data.instance_worlds.clear();
+             data.log_text.clear();
+             data.instance_error.clear();
+             data.instance_busy = true;
+@@ -1161,6 +1183,7 @@ impl Controller {
+         let this = self.clone();
+         self.rt.spawn(async move {
+             this.reload_content(&id).await;
++            this.reload_worlds(&id).await;
+             this.reload_logs(&id).await;
+             this.data().instance_busy = false;
+             this.render();
+@@ -1240,6 +1263,94 @@ impl Controller {
+         self.render();
+     }
+ 
++    async fn reload_worlds(&self, id: &str) {
++        match theseus::worlds::get_instance_worlds(id).await {
++            Ok(worlds) => {
++                let mut rows: Vec<WorldData> =
++                    worlds.iter().map(world_row).collect();
++                // Newest first is what people look for.
++                rows.sort_by_key(|row| std::cmp::Reverse(row.detail.clone()));
++                if self.is_current(id) {
++                    self.data().instance_worlds = rows;
++                }
++            }
++            Err(error) => {
++                tracing::warn!("Could not list the worlds: {error}");
++            }
++        }
++        self.render();
++    }
++
++    fn instance_play_world(&self, world: String, server: bool) {
++        let Some(id) = self.current_id() else {
++            return;
++        };
++        let quick_play = if server {
++            instance::QuickPlayType::Server(ServerAddress::Unresolved(world))
++        } else {
++            instance::QuickPlayType::Singleplayer(world)
++        };
++        self.launch(id, quick_play);
++    }
++
++    fn instance_update(&self, path: String) {
++        let Some(id) = self.current_id() else {
++            return;
++        };
++        let this = self.clone();
++        self.rt.spawn(async move {
++            this.set_status("Updating...");
++            match instance::update_project(&id, &path, None).await {
++                Ok(_) => this.set_status("Updated."),
++                Err(error) => {
++                    tracing::warn!("Could not update {path}: {error}");
++                    this.set_instance_error(format!("Could not update it: {error}"));
++                }
++            }
++            this.reload_content(&id).await;
++        });
++    }
++
++    /// Updates every file that has a newer version.
++    fn instance_update_all(&self) {
++        let Some(id) = self.current_id() else {
++            return;
++        };
++        let paths: Vec<String> = self
++            .data()
++            .instance_content
++            .iter()
++            .filter(|item| item.has_update)
++            .map(|item| item.path.clone())
++            .collect();
++        if paths.is_empty() {
++            self.set_status("Everything is up to date.");
++            return;
++        }
++
++        let this = self.clone();
++        self.rt.spawn(async move {
++            let total = paths.len();
++            let mut failed = 0;
++            for (index, path) in paths.iter().enumerate() {
++                this.set_status(format!("Updating {} of {total}...", index + 1));
++                if let Err(error) =
++                    instance::update_project(&id, path, Some(true)).await
++                {
++                    tracing::warn!("Could not update {path}: {error}");
++                    failed += 1;
++                }
++            }
++
++            if failed == 0 {
++                this.set_status(format!("Updated {total} files."));
++            } else {
++                this.set_status(format!("{failed} of {total} updates failed."));
++            }
++            this.reload_content(&id).await;
++        });
++    }
++
+     fn instance_select_log(&self, name: String, crash: bool) {
+         let Some(id) = self.current_id() else {
+             return;
+@@ -2016,3 +2127,42 @@ fn content_row(item: &ContentItem) -> ContentData {
+         locked: item.locked,
+     }
+ }
++
++/// One world or server of an instance, as the instance page lists it.
++fn world_row(world: &theseus::worlds::World) -> WorldData {
++    let played = world
++        .last_played
++        .map(|time| format!("  •  last played {}", time.format("%Y-%m-%d")))
++        .unwrap_or_default();
++
++    match &world.details {
++        WorldDetails::Singleplayer {
++            path,
++            game_mode,
++            hardcore,
++            locked,
++        } => {
++            let mode = match game_mode {
++                SingleplayerGameMode::Survival => "Survival",
++                SingleplayerGameMode::Creative => "Creative",
++                SingleplayerGameMode::Adventure => "Adventure",
++                SingleplayerGameMode::Spectator => "Spectator",
++            };
++            let hardcore = if *hardcore { "  •  Hardcore" } else { "" };
++            WorldData {
++                id: path.clone(),
++                name: world.name.clone(),
++                detail: format!("Singleplayer  •  {mode}{hardcore}{played}"),
++                server: false,
++                locked: *locked,
++            }
++        }
++        WorldDetails::Server { address, .. } => WorldData {
++            id: address.clone(),
++            name: world.name.clone(),
++            detail: format!("Server  •  {address}{played}"),
++            server: true,
++            locked: false,
++        },
++    }
++}
+diff --git a/apps/isl/src/view.rs b/apps/isl/src/view.rs
+index 5e6e475..e1ec03b 100644
+--- a/apps/isl/src/view.rs
++++ b/apps/isl/src/view.rs
+@@ -11,7 +11,7 @@ use slint::{Image, ModelRc, StyledText, VecModel};
+ 
+ use crate::{
+     AccountRow, AppWindow, BrowseRow, ContentRow, DocBlock, InstanceRow, LogRow,
+-    ProjectInfo, VersionRow, format,
++    ProjectInfo, VersionRow, WorldRow, format,
+ };
+ 
+ /// An instance row that can travel between threads.
+@@ -100,6 +100,16 @@ pub struct ContentData {
+     pub locked: bool,
+ }
+ 
++/// A singleplayer world or a saved server.
++#[derive(Clone, Debug)]
++pub struct WorldData {
++    pub id: String,
++    pub name: String,
++    pub detail: String,
++    pub server: bool,
++    pub locked: bool,
++}
++
+ #[derive(Clone, Debug)]
+ pub struct LogData {
+     pub name: String,
+@@ -112,6 +122,7 @@ pub struct InstancePage {
+     pub info: Option<InstanceData>,
+     pub content: Vec<ContentData>,
+     pub logs: Vec<LogData>,
++    pub worlds: Vec<WorldData>,
+     pub log_text: String,
+     pub busy: bool,
+     pub error: String,
+@@ -266,6 +277,19 @@ fn apply_instance_page(ui: &AppWindow, page: InstancePage) {
+         .collect();
+     ui.set_instance_logs(ModelRc::new(VecModel::from(logs)));
+ 
++    let worlds: Vec<WorldRow> = page
++        .worlds
++        .into_iter()
++        .map(|world| WorldRow {
++            id: world.id.into(),
++            name: world.name.into(),
++            detail: world.detail.into(),
++            server: world.server,
++            locked: world.locked,
++        })
++        .collect();
++    ui.set_instance_worlds(ModelRc::new(VecModel::from(worlds)));
++
+     // Setting the same big text again would reset the scroll position.
+     if ui.get_instance_log_text() != page.log_text.as_str() {
+         ui.set_instance_log_text(page.log_text.into());
+diff --git a/apps/isl/ui/app.slint b/apps/isl/ui/app.slint
+index 3437745..3b84f1e 100644
+--- a/apps/isl/ui/app.slint
++++ b/apps/isl/ui/app.slint
+@@ -1,5 +1,5 @@
+ import { Theme } from "theme.slint";
+-import { InstanceRow, AccountRow, BrowseRow, DocBlock, ProjectInfo, VersionRow, ContentRow, LogRow } from "types.slint";
++import { InstanceRow, AccountRow, BrowseRow, DocBlock, ProjectInfo, VersionRow, ContentRow, LogRow, WorldRow } from "types.slint";
+ import { NavItem } from "components.slint";
+ import { HomePage, LibraryPage, BrowsePage, AccountsPage } from "pages.slint";
+ import { LoginDialog } from "login-dialog.slint";
+@@ -10,7 +10,7 @@ import { InstancePage } from "instance-page.slint";
+ import { SettingsPage } from "settings-page.slint";
+ import { ElyLoginDialog } from "ely-login-dialog.slint";
+ 
+-export { InstanceRow, AccountRow, BrowseRow, DocBlock, ProjectInfo, VersionRow, ContentRow, LogRow }
++export { InstanceRow, AccountRow, BrowseRow, DocBlock, ProjectInfo, VersionRow, ContentRow, LogRow, WorldRow }
+ 
+ export component AppWindow inherits Window {
+     title: "ISL - Insider Minecraft Launcher";
+@@ -84,6 +84,7 @@ export component AppWindow inherits Window {
+     in property <InstanceRow> instance-info;
+     in property <[ContentRow]> instance-content;
+     in property <[LogRow]> instance-logs;
++    in property <[WorldRow]> instance-worlds;
+     in-out property <string> instance-log-text: "";
+     in property <bool> instance-busy: false;
+     in property <string> instance-error: "";
+@@ -91,6 +92,9 @@ export component AppWindow inherits Window {
+     callback instance-open(string);
+     callback instance-toggle(string);
+     callback instance-remove(string);
++    callback instance-update(string);
++    callback instance-update-all();
++    callback instance-play-world(string, bool);
+     callback instance-select-log(string, bool);
+     callback instance-rename(string);
+     callback instance-delete();
+@@ -273,6 +277,7 @@ export component AppWindow inherits Window {
+                     info: root.instance-info;
+                     content: root.instance-content;
+                     logs: root.instance-logs;
++                    worlds: root.instance-worlds;
+                     log-text: root.instance-log-text;
+                     busy: root.instance-busy;
+                     error: root.instance-error;
+@@ -295,6 +300,15 @@ export component AppWindow inherits Window {
+                     remove(path) => {
+                         root.instance-remove(path);
+                     }
++                    update(path) => {
++                        root.instance-update(path);
++                    }
++                    update-all => {
++                        root.instance-update-all();
++                    }
++                    play-world(id, server) => {
++                        root.instance-play-world(id, server);
++                    }
+                     select-log(name, crash) => {
+                         root.instance-select-log(name, crash);
+                     }
+diff --git a/apps/isl/ui/instance-page.slint b/apps/isl/ui/instance-page.slint
+index b86ced2..5828824 100644
+--- a/apps/isl/ui/instance-page.slint
++++ b/apps/isl/ui/instance-page.slint
+@@ -1,16 +1,17 @@
+ import { ScrollView, LineEdit, TextEdit, Switch } from "std-widgets.slint";
+ import { Theme } from "theme.slint";
+-import { InstanceRow, ContentRow, LogRow } from "types.slint";
++import { InstanceRow, ContentRow, LogRow, WorldRow } from "types.slint";
+ import { PrimaryButton, GhostButton, ProgressBar } from "components.slint";
+ 
+ export component InstancePage inherits VerticalLayout {
+     in property <InstanceRow> info;
+     in property <[ContentRow]> content;
+     in property <[LogRow]> logs;
++    in property <[WorldRow]> worlds;
+     in property <string> log-text;
+     in property <bool> busy;
+     in property <string> error;
+-    // 0 = content, 1 = logs, 2 = settings.
++    // 0 = content, 1 = worlds, 2 = logs, 3 = settings.
+     in-out property <int> tab: 0;
+     callback back();
+     callback play();
+@@ -18,6 +19,9 @@ export component InstancePage inherits VerticalLayout {
+     callback folder();
+     callback toggle(string);
+     callback remove(string);
++    callback update(string);
++    callback update-all();
++    callback play-world(string, bool);
+     callback select-log(string, bool);
+     callback rename(string);
+     callback delete-instance();
+@@ -140,7 +144,7 @@ export component InstancePage inherits VerticalLayout {
+         spacing: 8px;
+         alignment: start;
+ 
+-        for label[index] in ["Content", "Logs", "Settings"]: Rectangle {
++        for label[index] in ["Content", "Worlds", "Logs", "Settings"]: Rectangle {
+             height: 30px;
+             min-width: 100px;
+             border-radius: 15px;
+@@ -188,6 +192,15 @@ export component InstancePage inherits VerticalLayout {
+             color: Theme.text-dim;
+             font-size: 13px;
+         }
++        if root.content.length > 0: HorizontalLayout {
++            alignment: start;
++            GhostButton {
++                text: "Update all";
++                clicked => {
++                    root.update-all();
++                }
++            }
++        }
+ 
+         ScrollView {
+             VerticalLayout {
+@@ -220,6 +233,15 @@ export component InstancePage inherits VerticalLayout {
+                                 overflow: elide;
+                             }
+                         }
++                        if item.has-update: VerticalLayout {
++                            alignment: center;
++                            PrimaryButton {
++                                text: "Update";
++                                clicked => {
++                                    root.update(item.path);
++                                }
++                            }
++                        }
+                         VerticalLayout {
+                             alignment: center;
+                             Switch {
+@@ -245,8 +267,67 @@ export component InstancePage inherits VerticalLayout {
+         }
+     }
+ 
++    // Worlds.
++    if root.tab == 1: VerticalLayout {
++        spacing: 10px;
++
++        if !root.busy && root.worlds.length == 0: Text {
++            text: "No worlds or servers yet. They show up after you play.";
++            color: Theme.text-dim;
++            font-size: 13px;
++        }
++
++        ScrollView {
++            VerticalLayout {
++                spacing: 8px;
++
++                for world in root.worlds: Rectangle {
++                    height: 58px;
++                    border-radius: Theme.radius;
++                    background: Theme.surface;
++
++                    HorizontalLayout {
++                        padding: 12px;
++                        spacing: 12px;
++
++                        VerticalLayout {
++                            alignment: center;
++                            spacing: 2px;
++
++                            Text {
++                                text: world.name;
++                                color: Theme.text;
++                                font-size: 14px;
++                                font-weight: 700;
++                                overflow: elide;
++                            }
++                            Text {
++                                text: world.detail;
++                                color: Theme.text-dim;
++                                font-size: 11px;
++                                overflow: elide;
++                            }
++                        }
++                        VerticalLayout {
++                            alignment: center;
++                            width: 92px;
++
++                            PrimaryButton {
++                                text: "Play";
++                                enabled: !world.locked && root.info.state == 0;
++                                clicked => {
++                                    root.play-world(world.id, world.server);
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++
+     // Logs.
+-    if root.tab == 1: HorizontalLayout {
++    if root.tab == 2: HorizontalLayout {
+         spacing: 12px;
+ 
+         VerticalLayout {
+@@ -297,7 +378,7 @@ export component InstancePage inherits VerticalLayout {
+     }
+ 
+     // Settings.
+-    if root.tab == 2: VerticalLayout {
++    if root.tab == 3: VerticalLayout {
+         spacing: 14px;
+         alignment: start;
+ 
+diff --git a/apps/isl/ui/types.slint b/apps/isl/ui/types.slint
+index f474361..59dda6d 100644
+--- a/apps/isl/ui/types.slint
++++ b/apps/isl/ui/types.slint
+@@ -103,3 +103,15 @@ export struct LogRow {
+     name: string,
+     crash: bool,
+ }
++
++// A singleplayer world or a saved server of an instance.
++export struct WorldRow {
++    // Folder name of a world or address of a server.
++    id: string,
++    name: string,
++    // For example "Singleplayer  •  Survival  •  last played 2026-12-10".
++    detail: string,
++    server: bool,
++    // The world is open in a running game.
++    locked: bool,
++}
+-- 
+2.43.0
+

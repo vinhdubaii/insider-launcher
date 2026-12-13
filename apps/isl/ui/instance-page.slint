@@ -1,16 +1,17 @@
 import { ScrollView, LineEdit, TextEdit, Switch } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { InstanceRow, ContentRow, LogRow } from "types.slint";
+import { InstanceRow, ContentRow, LogRow, WorldRow } from "types.slint";
 import { PrimaryButton, GhostButton, ProgressBar } from "components.slint";
 
 export component InstancePage inherits VerticalLayout {
     in property <InstanceRow> info;
     in property <[ContentRow]> content;
     in property <[LogRow]> logs;
+    in property <[WorldRow]> worlds;
     in property <string> log-text;
     in property <bool> busy;
     in property <string> error;
-    // 0 = content, 1 = logs, 2 = settings.
+    // 0 = content, 1 = worlds, 2 = logs, 3 = settings.
     in-out property <int> tab: 0;
     callback back();
     callback play();
@@ -18,6 +19,9 @@ export component InstancePage inherits VerticalLayout {
     callback folder();
     callback toggle(string);
     callback remove(string);
+    callback update(string);
+    callback update-all();
+    callback play-world(string, bool);
     callback select-log(string, bool);
     callback rename(string);
     callback delete-instance();
@@ -140,7 +144,7 @@ export component InstancePage inherits VerticalLayout {
         spacing: 8px;
         alignment: start;
 
-        for label[index] in ["Content", "Logs", "Settings"]: Rectangle {
+        for label[index] in ["Content", "Worlds", "Logs", "Settings"]: Rectangle {
             height: 30px;
             min-width: 100px;
             border-radius: 15px;
@@ -188,6 +192,15 @@ export component InstancePage inherits VerticalLayout {
             color: Theme.text-dim;
             font-size: 13px;
         }
+        if root.content.length > 0: HorizontalLayout {
+            alignment: start;
+            GhostButton {
+                text: "Update all";
+                clicked => {
+                    root.update-all();
+                }
+            }
+        }
 
         ScrollView {
             VerticalLayout {
@@ -220,6 +233,15 @@ export component InstancePage inherits VerticalLayout {
                                 overflow: elide;
                             }
                         }
+                        if item.has-update: VerticalLayout {
+                            alignment: center;
+                            PrimaryButton {
+                                text: "Update";
+                                clicked => {
+                                    root.update(item.path);
+                                }
+                            }
+                        }
                         VerticalLayout {
                             alignment: center;
                             Switch {
@@ -245,8 +267,67 @@ export component InstancePage inherits VerticalLayout {
         }
     }
 
+    // Worlds.
+    if root.tab == 1: VerticalLayout {
+        spacing: 10px;
+
+        if !root.busy && root.worlds.length == 0: Text {
+            text: "No worlds or servers yet. They show up after you play.";
+            color: Theme.text-dim;
+            font-size: 13px;
+        }
+
+        ScrollView {
+            VerticalLayout {
+                spacing: 8px;
+
+                for world in root.worlds: Rectangle {
+                    height: 58px;
+                    border-radius: Theme.radius;
+                    background: Theme.surface;
+
+                    HorizontalLayout {
+                        padding: 12px;
+                        spacing: 12px;
+
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+
+                            Text {
+                                text: world.name;
+                                color: Theme.text;
+                                font-size: 14px;
+                                font-weight: 700;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: world.detail;
+                                color: Theme.text-dim;
+                                font-size: 11px;
+                                overflow: elide;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            width: 92px;
+
+                            PrimaryButton {
+                                text: "Play";
+                                enabled: !world.locked && root.info.state == 0;
+                                clicked => {
+                                    root.play-world(world.id, world.server);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Logs.
-    if root.tab == 1: HorizontalLayout {
+    if root.tab == 2: HorizontalLayout {
         spacing: 12px;
 
         VerticalLayout {
@@ -297,7 +378,7 @@ export component InstancePage inherits VerticalLayout {
     }
 
     // Settings.
-    if root.tab == 2: VerticalLayout {
+    if root.tab == 3: VerticalLayout {
         spacing: 14px;
         alignment: start;
 

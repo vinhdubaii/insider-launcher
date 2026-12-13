@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { InstanceRow, AccountRow, BrowseRow, DocBlock, ProjectInfo, VersionRow, ContentRow, LogRow } from "types.slint";
+import { InstanceRow, AccountRow, BrowseRow, DocBlock, ProjectInfo, VersionRow, ContentRow, LogRow, WorldRow } from "types.slint";
 import { NavItem } from "components.slint";
 import { HomePage, LibraryPage, BrowsePage, AccountsPage } from "pages.slint";
 import { LoginDialog } from "login-dialog.slint";
@@ -10,7 +10,7 @@ import { InstancePage } from "instance-page.slint";
 import { SettingsPage } from "settings-page.slint";
 import { ElyLoginDialog } from "ely-login-dialog.slint";
 
-export { InstanceRow, AccountRow, BrowseRow, DocBlock, ProjectInfo, VersionRow, ContentRow, LogRow }
+export { InstanceRow, AccountRow, BrowseRow, DocBlock, ProjectInfo, VersionRow, ContentRow, LogRow, WorldRow }
 
 export component AppWindow inherits Window {
     title: "ISL - Insider Minecraft Launcher";
@@ -84,6 +84,7 @@ export component AppWindow inherits Window {
     in property <InstanceRow> instance-info;
     in property <[ContentRow]> instance-content;
     in property <[LogRow]> instance-logs;
+    in property <[WorldRow]> instance-worlds;
     in-out property <string> instance-log-text: "";
     in property <bool> instance-busy: false;
     in property <string> instance-error: "";
@@ -91,6 +92,9 @@ export component AppWindow inherits Window {
     callback instance-open(string);
     callback instance-toggle(string);
     callback instance-remove(string);
+    callback instance-update(string);
+    callback instance-update-all();
+    callback instance-play-world(string, bool);
     callback instance-select-log(string, bool);
     callback instance-rename(string);
     callback instance-delete();
@@ -273,6 +277,7 @@ export component AppWindow inherits Window {
                     info: root.instance-info;
                     content: root.instance-content;
                     logs: root.instance-logs;
+                    worlds: root.instance-worlds;
                     log-text: root.instance-log-text;
                     busy: root.instance-busy;
                     error: root.instance-error;
@@ -294,6 +299,15 @@ export component AppWindow inherits Window {
                     }
                     remove(path) => {
                         root.instance-remove(path);
+                    }
+                    update(path) => {
+                        root.instance-update(path);
+                    }
+                    update-all => {
+                        root.instance-update-all();
+                    }
+                    play-world(id, server) => {
+                        root.instance-play-world(id, server);
                     }
                     select-log(name, crash) => {
                         root.instance-select-log(name, crash);
