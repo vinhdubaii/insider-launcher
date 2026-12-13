@@ -7704,6 +7704,7 @@ dependencies = [
  "chrono",
  "minecraft-meta-manifest",
  "open",
+ "pulldown-cmark",
  "reqwest 0.13.5",
  "rfd",
  "serde_json",

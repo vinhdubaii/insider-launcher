@@ -4,6 +4,7 @@
 mod controller;
 mod format;
 mod login;
+mod markdown;
 mod view;
 
 slint::include_modules!();

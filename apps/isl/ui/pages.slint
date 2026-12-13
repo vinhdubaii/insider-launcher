@@ -184,6 +184,7 @@ export component BrowsePage inherits VerticalLayout {
     in property <bool> busy;
     callback search(string, int);
     callback install(string);
+    callback open(string);
 
     padding: 28px;
     spacing: 14px;
@@ -255,6 +256,9 @@ export component BrowsePage inherits VerticalLayout {
             spacing: 10px;
             for item in root.results: BrowseCard {
                 info: item;
+                open => {
+                    root.open(item.id);
+                }
                 install => {
                     root.install(item.id);
                 }

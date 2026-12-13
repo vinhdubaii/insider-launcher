@@ -30,7 +30,11 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
-use crate::view::{self, AccountData, BrowseData, InstanceData, Snapshot};
+use crate::markdown::{self, Block};
+use crate::view::{
+    self, AccountData, BrowseData, DocData, InstanceData, ProjectData, Snapshot,
+    VersionData,
+};
 use crate::{APP_ID, AppWindow, VERSION, format, login};
 
 /// How many instances the Home page lists under "Jump back in".
@@ -119,6 +123,27 @@ impl BrowseItem {
     }
 }
 
+/// A project waiting for the user to pick the instance it goes into.
+#[derive(Clone, Debug)]
+struct PendingInstall {
+    project_id: String,
+    /// A version picked by the user, `None` lets theseus choose.
+    version_id: Option<String>,
+    /// Browse tab of the project (see `format::project_type`).
+    kind: i32,
+}
+
+/// The project page, with what is needed to install from it.
+#[derive(Clone, Debug, Default)]
+struct ProjectState {
+    view: ProjectData,
+    icon_url: Option<String>,
+    /// Address of the picture of each block, in the order of `view.blocks`.
+    image_urls: Vec<Option<String>>,
+    /// Newest version, installed by the modpack button.
+    latest_version: Option<String>,
+}
+
 /// Everything the UI shows, guarded by one mutex.
 #[derive(Default)]
 struct Data {
@@ -135,8 +160,8 @@ struct Data {
     browse: Vec<BrowseItem>,
     /// Which tab the current results belong to (see `format::project_type`).
     browse_kind: i32,
-    /// A mod, resource pack or shader waiting for the user to pick an instance.
-    pending_install: Option<String>,
+    pending_install: Option<PendingInstall>,
+    project: ProjectState,
 }
 
 impl Data {
@@ -180,6 +205,8 @@ pub struct Controller {
     ely_attempt: Arc<AtomicU64>,
     /// Bumped by every search, so slow answers of old searches are dropped.
     browse_seq: Arc<AtomicU64>,
+    /// Same idea for the project page.
+    project_seq: Arc<AtomicU64>,
     http: reqwest::Client,
 }
 
@@ -192,6 +219,7 @@ impl Controller {
             login_flow: Arc::new(tokio::sync::Mutex::new(None)),
             ely_attempt: Arc::new(AtomicU64::new(0)),
             browse_seq: Arc::new(AtomicU64::new(0)),
+            project_seq: Arc::new(AtomicU64::new(0)),
             http: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(15))
                 .user_agent(format!("ISL/{VERSION}"))
@@ -232,6 +260,17 @@ impl Controller {
 
         let this = self.clone();
         window.on_browse_install(move |id| this.browse_install(id.to_string()));
+
+        let this = self.clone();
+        window.on_project_open(move |id| this.project_open(id.to_string()));
+
+        let this = self.clone();
+        window.on_project_install(move |version| {
+            this.project_install(version.to_string());
+        });
+
+        let this = self.clone();
+        window.on_open_link(move |url| this.open_link(url.as_str()));
 
         let this = self.clone();
         window.on_pick_choose(move |id| this.pick_choose(id.to_string()));
@@ -377,6 +416,7 @@ impl Controller {
             recent,
             accounts: data.accounts.clone(),
             browse,
+            project: data.project.view.clone(),
             account_name: active
                 .map(|account| account.name.clone())
                 .unwrap_or_default(),
@@ -777,39 +817,56 @@ impl Controller {
 
     /// Modpacks become a new instance, everything else asks for a target.
     fn browse_install(&self, project_id: String) {
-        let kind = self.data().browse_kind;
+        let (kind, item) = {
+            let data = self.data();
+            let item = data.browse.iter().find(|item| item.id == project_id);
+            (data.browse_kind, item.cloned())
+        };
+
         if kind == 1 {
-            self.install_modpack(project_id);
-        } else {
-            self.data().pending_install = Some(project_id);
-            self.set_pick(true);
-        }
-    }
-
-    fn install_modpack(&self, project_id: String) {
-        let item = self
-            .data()
-            .browse
-            .iter()
-            .find(|item| item.id == project_id)
-            .cloned();
-
-        let this = self.clone();
-        self.rt.spawn(async move {
             let Some(item) = item else {
                 return;
             };
             let Some(version_id) = item.version_id else {
-                this.set_status("This modpack has no version to install.");
+                self.set_status("This modpack has no version to install.");
                 return;
             };
-
-            this.set_status(format!("Installing {}...", item.name));
-            let location = CreatePackLocation::FromVersionId {
-                project_id: item.id,
+            self.install_modpack_version(
+                item.id,
                 version_id,
-                title: item.name,
-                icon_url: item.icon_url,
+                item.name,
+                item.icon_url,
+            );
+        } else {
+            self.ask_instance(PendingInstall {
+                project_id,
+                version_id: None,
+                kind,
+            });
+        }
+    }
+
+    /// Shows the "which instance" window for a project.
+    fn ask_instance(&self, pending: PendingInstall) {
+        self.data().pending_install = Some(pending);
+        self.set_pick(true);
+    }
+
+    fn install_modpack_version(
+        &self,
+        project_id: String,
+        version_id: String,
+        title: String,
+        icon_url: Option<String>,
+    ) {
+        let this = self.clone();
+        self.rt.spawn(async move {
+            this.set_status(format!("Installing {title}..."));
+            let location = CreatePackLocation::FromVersionId {
+                project_id,
+                version_id,
+                title,
+                icon_url,
             };
             if let Err(error) =
                 theseus::install::create_modpack_instance(location, None).await
@@ -829,23 +886,23 @@ impl Controller {
     fn pick_choose(&self, instance_id: String) {
         self.set_pick(false);
 
-        let (project, kind, target) = {
+        let (pending, target) = {
             let mut data = self.data();
-            let project = data.pending_install.take();
+            let pending = data.pending_install.take();
             let target = data
                 .instances
                 .iter()
                 .find(|item| item.id == instance_id)
                 .cloned();
-            (project, data.browse_kind, target)
+            (pending, target)
         };
-        let (Some(project_id), Some(target)) = (project, target) else {
+        let (Some(pending), Some(target)) = (pending, target) else {
             return;
         };
 
         let this = self.clone();
         self.rt.spawn(async move {
-            let content_type = match kind {
+            let content_type = match pending.kind {
                 2 => ContentType::ResourcePack,
                 3 => ContentType::Shader,
                 _ => ContentType::Mod,
@@ -857,8 +914,8 @@ impl Controller {
                 Vec::new()
             };
             let request = InstallProjectWithDependenciesRequest {
-                project_id,
-                version_id: None,
+                project_id: pending.project_id,
+                version_id: pending.version_id,
                 content_type,
                 selected: ResolutionPreferences {
                     game_versions: vec![target.game_version.clone()],
@@ -875,6 +932,266 @@ impl Controller {
                 this.set_status(format!("Could not install it: {error}"));
             }
         });
+    }
+
+    // ------------------------------------------------------------- project
+
+    /// Opens a project from the Browse page.
+    fn project_open(&self, id: String) {
+        let seq = self.project_seq.fetch_add(1, Ordering::SeqCst) + 1;
+
+        // Show what the search already knows while the rest loads.
+        {
+            let mut data = self.data();
+            let known = data.browse.iter().find(|item| item.id == id).cloned();
+            let mut state = ProjectState::default();
+            state.view.id = id.clone();
+            state.view.kind = -1;
+            state.view.loading = true;
+            if let Some(item) = known {
+                state.view.title = item.name;
+                state.view.summary = item.summary;
+                state.view.author = item.author;
+                state.view.downloads = format::compact_count(item.downloads);
+                state.view.icon = item.icon;
+                state.view.kind = data.browse_kind;
+                state.icon_url = item.icon_url;
+            }
+            data.project = state;
+        }
+        self.render();
+
+        let this = self.clone();
+        self.rt.spawn(async move {
+            this.load_project(id, seq).await;
+        });
+    }
+
+    fn set_project_error(&self, message: String) {
+        {
+            let mut data = self.data();
+            data.project.view.loading = false;
+            data.project.view.error = message;
+        }
+        self.render();
+    }
+
+    async fn load_project(&self, id: String, seq: u64) {
+        let (project, versions) = tokio::join!(
+            theseus::cache::get_project(&id, None),
+            theseus::cache::get_project_versions(&id, None),
+        );
+        if self.project_seq.load(Ordering::SeqCst) != seq {
+            return;
+        }
+
+        let project = match project {
+            Ok(Some(project)) => project,
+            Ok(None) => {
+                self.set_project_error("This project was not found.".into());
+                return;
+            }
+            Err(error) => {
+                tracing::warn!("Could not load the project: {error}");
+                self.set_project_error(format!(
+                    "Could not load the project: {error}"
+                ));
+                return;
+            }
+        };
+
+        // Newest first.
+        let mut versions = match versions {
+            Ok(Some(list)) => list,
+            Ok(None) => Vec::new(),
+            Err(error) => {
+                tracing::warn!("Could not load the versions: {error}");
+                Vec::new()
+            }
+        };
+        versions.sort_by(|a, b| b.date_published.cmp(&a.date_published));
+        let latest_version = versions.first().map(|version| version.id.clone());
+        let version_rows: Vec<VersionData> = versions
+            .iter()
+            .take(50)
+            .map(|version| {
+                let games = if version.game_versions.len() > 3 {
+                    format!("{} ...", version.game_versions[..3].join(", "))
+                } else {
+                    version.game_versions.join(", ")
+                };
+                let loaders: Vec<String> = version
+                    .loaders
+                    .iter()
+                    .map(|loader| format::capitalize(loader))
+                    .collect();
+                VersionData {
+                    id: version.id.clone(),
+                    name: version.name.clone(),
+                    number: version.version_number.clone(),
+                    channel: version.version_type.clone(),
+                    meta: format!("{games}  /  {}", loaders.join(", ")),
+                    published: version
+                        .date_published
+                        .format("%Y-%m-%d")
+                        .to_string(),
+                    downloads: format::compact_count(i64::from(
+                        version.downloads,
+                    )),
+                }
+            })
+            .collect();
+
+        let mut blocks = Vec::new();
+        let mut image_urls = Vec::new();
+        for block in markdown::parse(&project.body) {
+            let (doc, url) = doc_from_block(block);
+            blocks.push(doc);
+            image_urls.push(url);
+        }
+
+        let categories: Vec<String> = project
+            .categories
+            .iter()
+            .map(|category| format::capitalize(category))
+            .collect();
+
+        {
+            let mut data = self.data();
+            let state = &mut data.project;
+            state.view.title = project.title;
+            state.view.summary = project.description;
+            state.view.downloads =
+                format::compact_count(i64::from(project.downloads));
+            state.view.followers =
+                format::compact_count(i64::from(project.followers));
+            state.view.details = categories.join(", ");
+            state.view.license = project.license.name;
+            state.view.kind = kind_for_type(&project.project_type);
+            state.view.blocks = blocks;
+            state.view.versions = version_rows;
+            state.view.loading = false;
+            state.view.error = String::new();
+            state.icon_url = project.icon_url.or(state.icon_url.take());
+            state.image_urls = image_urls;
+            state.latest_version = latest_version;
+        }
+        self.render();
+        self.fetch_project_images(seq).await;
+    }
+
+    /// Downloads the icon and the pictures of the open project.
+    async fn fetch_project_images(&self, seq: u64) {
+        let (icon_url, pictures) = {
+            let data = self.data();
+            let state = &data.project;
+            let pictures: Vec<(usize, String)> = state
+                .image_urls
+                .iter()
+                .enumerate()
+                .filter_map(|(index, url)| {
+                    url.clone().map(|url| (index, url))
+                })
+                .collect();
+            let icon_url = state
+                .view
+                .icon
+                .is_none()
+                .then(|| state.icon_url.clone())
+                .flatten();
+            (icon_url, pictures)
+        };
+
+        let dir = std::env::temp_dir().join("isl-icons");
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+
+        let mut tasks = JoinSet::new();
+        if let Some(url) = icon_url {
+            let this = self.clone();
+            let dir = dir.clone();
+            tasks.spawn(async move {
+                let Some(path) = download_icon(&this.http, &url, &dir).await
+                else {
+                    return;
+                };
+                if this.project_seq.load(Ordering::SeqCst) == seq {
+                    this.data().project.view.icon = Some(path);
+                    this.render();
+                }
+            });
+        }
+        for (index, url) in pictures {
+            let this = self.clone();
+            let dir = dir.clone();
+            tasks.spawn(async move {
+                let Some(path) = download_icon(&this.http, &url, &dir).await
+                else {
+                    return;
+                };
+                if this.project_seq.load(Ordering::SeqCst) != seq {
+                    return;
+                }
+                {
+                    let mut data = this.data();
+                    if let Some(block) = data.project.view.blocks.get_mut(index)
+                    {
+                        block.image = Some(path);
+                    }
+                }
+                this.render();
+            });
+        }
+        while tasks.join_next().await.is_some() {}
+    }
+
+    /// Installs the open project. An empty version means "the best one".
+    fn project_install(&self, version_id: String) {
+        let version_id = (!version_id.is_empty()).then_some(version_id);
+        let (project_id, kind, title, icon_url, latest) = {
+            let data = self.data();
+            let state = &data.project;
+            (
+                state.view.id.clone(),
+                state.view.kind,
+                state.view.title.clone(),
+                state.icon_url.clone(),
+                state.latest_version.clone(),
+            )
+        };
+
+        if kind < 0 {
+            self.set_status("ISL cannot install this kind of project yet.");
+        } else if kind == 1 {
+            match version_id.or(latest) {
+                Some(version) => self.install_modpack_version(
+                    project_id, version, title, icon_url,
+                ),
+                None => self.set_status("This modpack has no version to install."),
+            }
+        } else {
+            self.ask_instance(PendingInstall {
+                project_id,
+                version_id,
+                kind,
+            });
+        }
+    }
+
+    /// Opens a link of a project description in the browser.
+    fn open_link(&self, address: &str) {
+        let Ok(url) = url::Url::parse(address) else {
+            return;
+        };
+        // Descriptions are written by other people, never open anything but
+        // web pages.
+        if !matches!(url.scheme(), "http" | "https") {
+            return;
+        }
+        if let Err(error) = open::that_detached(url.as_str()) {
+            self.set_status(format!("Could not open the link: {error}"));
+        }
     }
 
     // ------------------------------------------------- create and import
@@ -1221,4 +1538,49 @@ async fn download_icon(
 
     std::fs::write(&path, &bytes).ok()?;
     Some(path)
+}
+
+/// The Browse tab of a Modrinth project type, -1 when ISL cannot install it.
+fn kind_for_type(project_type: &str) -> i32 {
+    match project_type {
+        "mod" => 0,
+        "modpack" => 1,
+        "resourcepack" => 2,
+        "shader" => 3,
+        _ => -1,
+    }
+}
+
+/// Turns a markdown block into what the UI shows, plus the address of its
+/// picture when it has one.
+fn doc_from_block(block: Block) -> (DocData, Option<String>) {
+    let mut doc = DocData::default();
+    let mut image_url = None;
+
+    match block {
+        Block::Heading { level, text } => {
+            doc.kind = 1;
+            doc.level = i32::from(level);
+            doc.text = text;
+        }
+        Block::Text(markdown) => {
+            doc.kind = 0;
+            doc.markdown = markdown;
+        }
+        Block::Quote(markdown) => {
+            doc.kind = 2;
+            doc.markdown = markdown;
+        }
+        Block::Code(text) => {
+            doc.kind = 3;
+            doc.text = text;
+        }
+        Block::Image { url, alt } => {
+            doc.kind = 4;
+            doc.text = alt;
+            image_url = Some(url);
+        }
+        Block::Rule => doc.kind = 5,
+    }
+    (doc, image_url)
 }

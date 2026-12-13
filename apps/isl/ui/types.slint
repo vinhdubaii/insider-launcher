@@ -39,3 +39,49 @@ export struct BrowseRow {
     icon: image,
     has-icon: bool,
 }
+
+// One piece of a project description.
+export struct DocBlock {
+    // 0 = text, 1 = heading, 2 = quote, 3 = code, 4 = picture, 5 = rule.
+    kind: int,
+    // Heading level, 1 to 6.
+    level: int,
+    // Heading, code or picture description.
+    text: string,
+    // Formatted text of kinds 0 and 2.
+    styled: styled-text,
+    image: image,
+    has-image: bool,
+}
+
+// The header of a project page.
+export struct ProjectInfo {
+    id: string,
+    title: string,
+    summary: string,
+    author: string,
+    downloads: string,
+    followers: string,
+    // Categories, for example "Optimization, Utility".
+    details: string,
+    license: string,
+    initial: string,
+    icon: image,
+    has-icon: bool,
+    // Browse tab of the project (0 mod, 1 modpack, 2 resource pack, 3 shader)
+    // or -1 when ISL cannot install this type.
+    kind: int,
+}
+
+// One version of a project.
+export struct VersionRow {
+    id: string,
+    name: string,
+    number: string,
+    // "release", "beta" or "alpha".
+    channel: string,
+    // Game versions and loaders.
+    meta: string,
+    published: string,
+    downloads: string,
+}

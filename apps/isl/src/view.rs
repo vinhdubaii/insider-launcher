@@ -7,9 +7,12 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use slint::{Image, ModelRc, VecModel};
+use slint::{Image, ModelRc, StyledText, VecModel};
 
-use crate::{AccountRow, AppWindow, BrowseRow, InstanceRow, format};
+use crate::{
+    AccountRow, AppWindow, BrowseRow, DocBlock, InstanceRow, ProjectInfo,
+    VersionRow, format,
+};
 
 /// An instance row that can travel between threads.
 #[derive(Clone, Debug)]
@@ -43,6 +46,49 @@ pub struct BrowseData {
     pub icon: Option<PathBuf>,
 }
 
+/// One piece of a project description (see `markdown::Block`).
+#[derive(Clone, Debug, Default)]
+pub struct DocData {
+    /// 0 text, 1 heading, 2 quote, 3 code, 4 picture, 5 rule.
+    pub kind: i32,
+    pub level: i32,
+    pub text: String,
+    /// Markdown of kinds 0 and 2.
+    pub markdown: String,
+    pub image: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct VersionData {
+    pub id: String,
+    pub name: String,
+    pub number: String,
+    pub channel: String,
+    pub meta: String,
+    pub published: String,
+    pub downloads: String,
+}
+
+/// The project page.
+#[derive(Clone, Debug, Default)]
+pub struct ProjectData {
+    pub id: String,
+    pub title: String,
+    pub summary: String,
+    pub author: String,
+    pub downloads: String,
+    pub followers: String,
+    pub details: String,
+    pub license: String,
+    pub icon: Option<PathBuf>,
+    /// Browse tab of the project, -1 when ISL cannot install it.
+    pub kind: i32,
+    pub blocks: Vec<DocData>,
+    pub versions: Vec<VersionData>,
+    pub loading: bool,
+    pub error: String,
+}
+
 /// Everything the UI needs to redraw.
 #[derive(Debug)]
 pub struct Snapshot {
@@ -50,6 +96,7 @@ pub struct Snapshot {
     pub recent: Vec<InstanceData>,
     pub accounts: Vec<AccountData>,
     pub browse: Vec<BrowseData>,
+    pub project: ProjectData,
     pub account_name: String,
     pub signed_in: bool,
 }
@@ -102,6 +149,66 @@ fn to_browse_row(data: BrowseData) -> BrowseRow {
     }
 }
 
+fn to_doc_block(data: DocData) -> DocBlock {
+    let styled = if data.markdown.is_empty() {
+        StyledText::default()
+    } else {
+        // Plain text is the safe way out when Slint dislikes the markup.
+        StyledText::from_markdown(&data.markdown)
+            .unwrap_or_else(|_| StyledText::from_plain_text(&data.markdown))
+    };
+    let image = data.image.as_deref().and_then(load_icon);
+
+    DocBlock {
+        kind: data.kind,
+        level: data.level,
+        text: data.text.into(),
+        styled,
+        has_image: image.is_some(),
+        image: image.unwrap_or_default(),
+    }
+}
+
+fn apply_project(ui: &AppWindow, project: ProjectData) {
+    let icon = project.icon.as_deref().and_then(load_icon);
+    ui.set_project_info(ProjectInfo {
+        id: project.id.into(),
+        initial: format::initial(&project.title).into(),
+        title: project.title.into(),
+        summary: project.summary.into(),
+        author: project.author.into(),
+        downloads: project.downloads.into(),
+        followers: project.followers.into(),
+        details: project.details.into(),
+        license: project.license.into(),
+        has_icon: icon.is_some(),
+        icon: icon.unwrap_or_default(),
+        kind: project.kind,
+    });
+
+    let blocks: Vec<DocBlock> =
+        project.blocks.into_iter().map(to_doc_block).collect();
+    ui.set_project_blocks(ModelRc::new(VecModel::from(blocks)));
+
+    let versions: Vec<VersionRow> = project
+        .versions
+        .into_iter()
+        .map(|version| VersionRow {
+            id: version.id.into(),
+            name: version.name.into(),
+            number: version.number.into(),
+            channel: version.channel.into(),
+            meta: version.meta.into(),
+            published: version.published.into(),
+            downloads: version.downloads.into(),
+        })
+        .collect();
+    ui.set_project_versions(ModelRc::new(VecModel::from(versions)));
+
+    ui.set_project_loading(project.loading);
+    ui.set_project_error(project.error.into());
+}
+
 fn rows_model(rows: Vec<InstanceData>) -> ModelRc<InstanceRow> {
     let rows: Vec<InstanceRow> = rows.into_iter().map(to_row).collect();
     ModelRc::new(VecModel::from(rows))
@@ -127,6 +234,8 @@ pub fn apply(ui: &AppWindow, snapshot: Snapshot) {
     let browse: Vec<BrowseRow> =
         snapshot.browse.into_iter().map(to_browse_row).collect();
     ui.set_browse_results(ModelRc::new(VecModel::from(browse)));
+
+    apply_project(ui, snapshot.project);
 
     ui.set_account_name(snapshot.account_name.into());
     ui.set_signed_in(snapshot.signed_in);
