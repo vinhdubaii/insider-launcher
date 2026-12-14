@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use anyhow::{Context, anyhow};
 use chrono::{DateTime, Utc};
 use minecraft_meta_manifest::minecraft::VersionType;
 use slint::{ModelRc, SharedString, VecModel, Weak};
@@ -29,11 +30,13 @@ use theseus::{
 };
 use tokio::runtime::Handle;
 use tokio::sync::broadcast::Receiver;
+use tokio::sync::oneshot;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use crate::markdown::{self, Block};
+use crate::modrinth_auth::{self, AuthSeal};
 use crate::view::{
     self, AccountData, BrowseData, ContentData, DocData, InstanceData,
     InstancePage, LogData, ProjectData, Snapshot, VersionData, WorldData,
@@ -218,6 +221,8 @@ pub struct Controller {
     browse_seq: Arc<AtomicU64>,
     /// Same idea for the project page.
     project_seq: Arc<AtomicU64>,
+    /// Stops the Modrinth sign-in that is waiting for the browser.
+    mr_cancel: Arc<Mutex<Option<oneshot::Sender<()>>>>,
     http: reqwest::Client,
 }
 
@@ -231,6 +236,7 @@ impl Controller {
             ely_attempt: Arc::new(AtomicU64::new(0)),
             browse_seq: Arc::new(AtomicU64::new(0)),
             project_seq: Arc::new(AtomicU64::new(0)),
+            mr_cancel: Arc::new(Mutex::new(None)),
             http: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(15))
                 .user_agent(format!("ISL/{VERSION}"))
@@ -285,6 +291,15 @@ impl Controller {
                 );
             },
         );
+
+        let this = self.clone();
+        window.on_modrinth_sign_in(move || this.modrinth_sign_in());
+
+        let this = self.clone();
+        window.on_modrinth_cancel(move || this.modrinth_cancel());
+
+        let this = self.clone();
+        window.on_modrinth_sign_out(move || this.modrinth_sign_out());
 
         let this = self.clone();
         window.on_open_data_folder(move || this.open_data_folder());
@@ -425,6 +440,12 @@ impl Controller {
         self.reload_accounts().await;
         self.reload_instances().await;
         self.reload_settings().await;
+
+        // This asks the Modrinth server, which must not hold up the start.
+        let this = self.clone();
+        tokio::spawn(async move {
+            this.reload_modrinth_account().await;
+        });
         Ok(())
     }
 
@@ -1036,6 +1057,142 @@ impl Controller {
                 tracing::warn!("Could not install the project: {error}");
                 this.set_status(format!("Could not install it: {error}"));
             }
+        });
+    }
+
+    // ----------------------------------------------------- Modrinth account
+
+    fn set_modrinth(&self, step: i32, error: &str) {
+        let error = error.to_string();
+        let _ = self.ui.upgrade_in_event_loop(move |ui| {
+            ui.set_modrinth_step(step);
+            ui.set_modrinth_error(error.into());
+        });
+    }
+
+    fn set_modrinth_user(&self, name: String) {
+        let _ = self
+            .ui
+            .upgrade_in_event_loop(move |ui| ui.set_modrinth_user(name.into()));
+    }
+
+    /// Looks up who is signed in to Modrinth.
+    async fn reload_modrinth_account(&self) {
+        let name = match theseus::mr_auth::get_credentials().await {
+            Ok(Some(credentials)) => {
+                let user =
+                    theseus::cache::get_user(&credentials.user_id, None)
+                        .await
+                        .ok()
+                        .flatten();
+                user.map_or(credentials.user_id, |user| user.username)
+            }
+            Ok(None) => String::new(),
+            Err(error) => {
+                tracing::warn!("Could not read the Modrinth account: {error}");
+                String::new()
+            }
+        };
+        self.set_modrinth_user(name);
+    }
+
+    fn modrinth_sign_in(&self) {
+        self.set_modrinth(1, "");
+
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+        let previous = self
+            .mr_cancel
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .replace(cancel_tx);
+        if let Some(previous) = previous {
+            let _ = previous.send(());
+        }
+
+        let this = self.clone();
+        self.rt.spawn(async move {
+            match this.run_modrinth_sign_in(cancel_rx).await {
+                Ok(true) => {
+                    this.set_modrinth(0, "");
+                    this.reload_modrinth_account().await;
+                    this.set_status("Signed in to Modrinth.");
+                }
+                // Cancelled by the user.
+                Ok(false) => this.set_modrinth(0, ""),
+                Err(error) => {
+                    tracing::warn!("Modrinth sign-in failed: {error:#}");
+                    this.set_modrinth(0, &format!("Sign-in failed: {error:#}"));
+                }
+            }
+        });
+    }
+
+    /// Opens modrinth.com in the browser and waits for it to hand back a
+    /// session. Returns false when the user cancelled.
+    async fn run_modrinth_sign_in(
+        &self,
+        cancel: oneshot::Receiver<()>,
+    ) -> anyhow::Result<bool> {
+        let seal = AuthSeal::generate();
+        let listener = theseus::prelude::tcp_listen_any_loopback()
+            .await
+            .context("could not open a local port for the sign-in reply")?;
+        let socket = listener
+            .local_addr()
+            .context("could not read the local sign-in port")?;
+
+        let begin = theseus::mr_auth::authenticate_begin_flow(
+            theseus::mr_auth::ModrinthAuthFlow::SignIn,
+        )
+        .await
+        .map_err(|error| anyhow!("{error}"))?;
+        let address = modrinth_auth::auth_request_url(
+            begin,
+            &socket,
+            &seal.public_key()?,
+            seal.nonce(),
+        )?;
+        open::that_detached(&address)
+            .context("could not open your browser")?;
+
+        let waited = tokio::time::timeout(
+            std::time::Duration::from_secs(300),
+            modrinth_auth::wait_for_code(listener, seal.nonce(), cancel),
+        )
+        .await
+        .map_err(|_| anyhow!("the sign-in took too long, please try again"))?;
+        let Some(sealed) = waited else {
+            return Ok(false);
+        };
+
+        let token = seal.open(&sealed)?;
+        theseus::mr_auth::authenticate_finish_flow(&token)
+            .await
+            .map_err(|error| anyhow!("{error}"))?;
+        Ok(true)
+    }
+
+    fn modrinth_cancel(&self) {
+        let sender = self
+            .mr_cancel
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(sender) = sender {
+            let _ = sender.send(());
+        }
+        self.set_modrinth(0, "");
+    }
+
+    fn modrinth_sign_out(&self) {
+        let this = self.clone();
+        self.rt.spawn(async move {
+            if let Err(error) = theseus::mr_auth::logout().await {
+                tracing::warn!("Could not sign out of Modrinth: {error}");
+                this.set_modrinth(0, &format!("Could not sign out: {error}"));
+                return;
+            }
+            this.set_modrinth_user(String::new());
         });
     }
 

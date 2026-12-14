@@ -7701,13 +7701,20 @@ checksum = "a6cb138bb79a146c1bd460005623e142ef0181e3d0219cb493e02f7d08a35695"
 name = "isl"
 version = "0.0.0-local"
 dependencies = [
+ "aes-gcm 0.11.1",
+ "anyhow",
+ "base64 0.23.1",
  "chrono",
+ "hkdf",
  "minecraft-meta-manifest",
  "open",
+ "p256",
  "pulldown-cmark",
+ "rand 0.10.3",
  "reqwest 0.13.5",
  "rfd",
  "serde_json",
+ "sha2 0.11.1",
  "slint",
  "slint-build",
  "theseus",

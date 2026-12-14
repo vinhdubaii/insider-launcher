@@ -78,6 +78,12 @@ export component AppWindow inherits Window {
     in property <string> settings-data-dir: "";
     in property <string> settings-message: "";
     callback settings-save(string, string, string, bool, bool, bool);
+    in property <string> modrinth-user: "";
+    in property <int> modrinth-step: 0;
+    in property <string> modrinth-error: "";
+    callback modrinth-sign-in();
+    callback modrinth-cancel();
+    callback modrinth-sign-out();
     callback open-data-folder();
 
     // Instance page.
@@ -259,6 +265,18 @@ export component AppWindow inherits Window {
                     data-dir: root.settings-data-dir;
                     version: root.app-version;
                     message: root.settings-message;
+                    modrinth-user: root.modrinth-user;
+                    modrinth-step: root.modrinth-step;
+                    modrinth-error: root.modrinth-error;
+                    modrinth-sign-in => {
+                        root.modrinth-sign-in();
+                    }
+                    modrinth-cancel => {
+                        root.modrinth-cancel();
+                    }
+                    modrinth-sign-out => {
+                        root.modrinth-sign-out();
+                    }
                     save => {
                         root.settings-save(
                             root.settings-memory,

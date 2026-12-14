@@ -32,6 +32,14 @@ export component SettingsPage inherits VerticalLayout {
     in property <string> data-dir;
     in property <string> version;
     in property <string> message;
+    // Name of the signed-in Modrinth account, empty when signed out.
+    in property <string> modrinth-user;
+    // 0 = idle, 1 = waiting for the browser.
+    in property <int> modrinth-step;
+    in property <string> modrinth-error;
+    callback modrinth-sign-in();
+    callback modrinth-cancel();
+    callback modrinth-sign-out();
     callback save();
     callback open-data-folder();
 
@@ -48,6 +56,54 @@ export component SettingsPage inherits VerticalLayout {
     ScrollView {
         VerticalLayout {
             spacing: 18px;
+
+            Text {
+                text: "Modrinth account";
+                color: Theme.accent;
+                font-size: 13px;
+                font-weight: 700;
+            }
+            HorizontalLayout {
+                spacing: 16px;
+
+                if root.modrinth-user != "": Label {
+                    title: "Signed in as " + root.modrinth-user;
+                    hint: "Used to follow projects and read your Modrinth notifications.";
+                }
+                if root.modrinth-user == "" && root.modrinth-step == 0: Label {
+                    title: "Not signed in";
+                    hint: "Sign in on modrinth.com in your browser. ISL never sees your password.";
+                }
+                if root.modrinth-user == "" && root.modrinth-step == 1: Label {
+                    title: "Waiting for you to sign in...";
+                    hint: "Finish signing in on the page that opened in your browser.";
+                }
+
+                if root.modrinth-user != "": GhostButton {
+                    text: "Sign out";
+                    clicked => {
+                        root.modrinth-sign-out();
+                    }
+                }
+                if root.modrinth-user == "" && root.modrinth-step == 0: PrimaryButton {
+                    text: "Sign in";
+                    clicked => {
+                        root.modrinth-sign-in();
+                    }
+                }
+                if root.modrinth-step == 1: GhostButton {
+                    text: "Cancel";
+                    clicked => {
+                        root.modrinth-cancel();
+                    }
+                }
+            }
+            if root.modrinth-error != "": Text {
+                text: root.modrinth-error;
+                color: Theme.danger;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
 
             Text {
                 text: "Game";

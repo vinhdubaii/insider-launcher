@@ -10,17 +10,24 @@ license = "GPL-3.0-only"
 publish = false
 
 [dependencies]
+aes-gcm = { workspace = true }
+anyhow = { workspace = true }
+base64 = { workspace = true }
 chrono = { workspace = true }
+hkdf = { workspace = true }
 minecraft-meta-manifest = { workspace = true }
 open = { workspace = true }
+p256 = { workspace = true, features = ["ecdh"] }
 pulldown-cmark = { workspace = true }
+rand = { workspace = true }
 reqwest = { workspace = true }
 # Native "open file" window. xdg-portal avoids needing GTK on Linux.
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "tokio"] }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 slint = "1.19"
 theseus = { workspace = true, features = ["events"] }
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tracing = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }
