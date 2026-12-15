@@ -1,5 +1,5 @@
 import { ScrollView, LineEdit, Switch } from "std-widgets.slint";
-import { Theme } from "theme.slint";
+import { Theme, Prefs } from "theme.slint";
 import { PrimaryButton, GhostButton } from "components.slint";
 
 // A label with a short explanation, used on every row.
@@ -22,13 +22,96 @@ component Label inherits VerticalLayout {
     }
 }
 
+// The title of a group of settings.
+component Heading inherits Text {
+    color: Theme.accent;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+// A setting that is on or off.
+component SwitchRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> hint;
+    in-out property <bool> checked;
+    spacing: 16px;
+
+    Label {
+        title: root.title;
+        hint: root.hint;
+    }
+    Switch {
+        checked <=> root.checked;
+    }
+}
+
+// A setting that is a number, the box sits at the right.
+component NumberRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> hint;
+    in-out property <string> value;
+    spacing: 16px;
+
+    Label {
+        title: root.title;
+        hint: root.hint;
+    }
+    LineEdit {
+        width: 140px;
+        text <=> root.value;
+        input-type: number;
+    }
+}
+
+// A setting that is a line of text, the box is under the title.
+component TextRow inherits VerticalLayout {
+    in property <string> title;
+    in property <string> hint;
+    in property <string> placeholder;
+    in-out property <string> value;
+    spacing: 6px;
+
+    Label {
+        title: root.title;
+        hint: root.hint;
+    }
+    LineEdit {
+        text <=> root.value;
+        placeholder-text: root.placeholder;
+    }
+}
+
+// One choice of a small group, like the tabs of the Browse page.
+component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked();
+
+    height: 30px;
+    min-width: 90px;
+    border-radius: 15px;
+    border-width: 1px;
+    border-color: root.selected ? Theme.accent : Theme.border;
+    background: root.selected ? Theme.surface-hover : transparent;
+
+    Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: root.selected ? Theme.accent : Theme.text;
+        font-size: 13px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
 export component SettingsPage inherits VerticalLayout {
-    in-out property <string> memory;
-    in-out property <string> java-args;
-    in-out property <string> downloads;
-    in-out property <bool> fullscreen;
-    in-out property <bool> hide-on-start;
-    in-out property <bool> telemetry;
     in property <string> data-dir;
     in property <string> version;
     in property <string> message;
@@ -57,11 +140,8 @@ export component SettingsPage inherits VerticalLayout {
         VerticalLayout {
             spacing: 18px;
 
-            Text {
+            Heading {
                 text: "Modrinth account";
-                color: Theme.accent;
-                font-size: 13px;
-                font-weight: 700;
             }
             HorizontalLayout {
                 spacing: 16px;
@@ -105,94 +185,187 @@ export component SettingsPage inherits VerticalLayout {
                 wrap: word-wrap;
             }
 
-            Text {
+            Heading {
+                text: "Appearance";
+            }
+            VerticalLayout {
+                spacing: 8px;
+                Label {
+                    title: "Color theme";
+                    hint: "Applies right away. Press Save to keep it.";
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    for name[index] in ["Dark", "Light", "OLED"]: Chip {
+                        text: name;
+                        selected: Prefs.theme == index;
+                        clicked => {
+                            Prefs.theme = index;
+                        }
+                    }
+                }
+            }
+            VerticalLayout {
+                spacing: 8px;
+                Label {
+                    title: "Default landing page";
+                    hint: "The page ISL opens on.";
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    for name[index] in ["Home", "Library"]: Chip {
+                        text: name;
+                        selected: Prefs.default-page == index;
+                        clicked => {
+                            Prefs.default-page = index;
+                        }
+                    }
+                }
+            }
+            SwitchRow {
+                title: "Show play time";
+                hint: "Show how long you have played each instance.";
+                checked <=> Prefs.show-play-time;
+            }
+            SwitchRow {
+                title: "Show recently played on Home";
+                hint: "List the instances you played last at the top of the Home page.";
+                checked <=> Prefs.show-jump-in;
+            }
+            SwitchRow {
+                title: "Show Skins in the sidebar";
+                hint: "Show the Skins entry in the left sidebar.";
+                checked <=> Prefs.show-skins;
+            }
+
+            Heading {
+                text: "Instance pages";
+            }
+            SwitchRow {
+                title: "Show the Worlds tab";
+                checked <=> Prefs.show-worlds-tab;
+            }
+            SwitchRow {
+                title: "Show the Screenshots tab";
+                checked <=> Prefs.show-screenshots-tab;
+            }
+
+            Heading {
                 text: "Game";
-                color: Theme.accent;
-                font-size: 13px;
-                font-weight: 700;
+            }
+            NumberRow {
+                title: "Memory (MB)";
+                hint: "The most memory a game may use. 4096 suits most modpacks.";
+                value <=> Prefs.memory;
+            }
+            TextRow {
+                title: "Extra Java arguments";
+                hint: "Separated by spaces, for example -XX:+UseG1GC.";
+                placeholder: "-XX:+UseG1GC";
+                value <=> Prefs.java-args;
+            }
+            TextRow {
+                title: "Environment variables";
+                hint: "NAME=value pairs separated by spaces, set when the game starts.";
+                placeholder: "MESA_GL_VERSION_OVERRIDE=4.6";
+                value <=> Prefs.env-vars;
+            }
+            SwitchRow {
+                title: "Start the game in fullscreen";
+                checked <=> Prefs.fullscreen;
             }
             HorizontalLayout {
                 spacing: 16px;
                 Label {
-                    title: "Memory (MB)";
-                    hint: "The most memory a game may use. 4096 suits most modpacks.";
+                    title: "Game window size";
+                    hint: "Width and height in pixels, used when the game does not start in fullscreen.";
                 }
                 LineEdit {
-                    width: 140px;
-                    text <=> root.memory;
+                    width: 90px;
+                    text <=> Prefs.width;
                     input-type: number;
+                    placeholder-text: "Width";
                 }
-            }
-            HorizontalLayout {
-                spacing: 16px;
-                Label {
-                    title: "Extra Java arguments";
-                    hint: "Separated by spaces, for example -XX:+UseG1GC.";
+                Text {
+                    text: "x";
+                    color: Theme.text-dim;
+                    vertical-alignment: center;
                 }
                 LineEdit {
-                    text <=> root.java-args;
+                    width: 90px;
+                    text <=> Prefs.height;
+                    input-type: number;
+                    placeholder-text: "Height";
                 }
             }
-            HorizontalLayout {
-                spacing: 16px;
-                Label {
-                    title: "Start the game in fullscreen";
-                }
-                Switch {
-                    checked <=> root.fullscreen;
-                }
+            SwitchRow {
+                title: "Hide the launcher while playing";
+                hint: "Minimizes ISL when the game starts.";
+                checked <=> Prefs.hide-on-start;
             }
-            HorizontalLayout {
-                spacing: 16px;
-                Label {
-                    title: "Hide the launcher while playing";
-                }
-                Switch {
-                    checked <=> root.hide-on-start;
-                }
+            SwitchRow {
+                title: "Bring the launcher back when the game closes";
+                hint: "Restores ISL when the last game exits.";
+                checked <=> Prefs.refocus;
             }
 
+            Heading {
+                text: "Launch hooks";
+            }
             Text {
+                text: "Commands that run in the folder of the instance. $INST_NAME, $INST_ID and $INST_DIR hold the name, folder name and full path of the instance.";
+                color: Theme.text-dim;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            TextRow {
+                title: "Pre-launch";
+                hint: "Runs before the game starts.";
+                value <=> Prefs.pre-launch;
+            }
+            TextRow {
+                title: "Wrapper";
+                hint: "A command that wraps the game, for example a performance tool.";
+                value <=> Prefs.wrapper;
+            }
+            TextRow {
+                title: "Post-exit";
+                hint: "Runs after the game closes.";
+                value <=> Prefs.post-exit;
+            }
+
+            Heading {
                 text: "Downloads";
-                color: Theme.accent;
-                font-size: 13px;
-                font-weight: 700;
             }
-            HorizontalLayout {
-                spacing: 16px;
-                Label {
-                    title: "Parallel downloads";
-                    hint: "Lower it if your connection struggles.";
-                }
-                LineEdit {
-                    width: 140px;
-                    text <=> root.downloads;
-                    input-type: number;
-                }
+            NumberRow {
+                title: "Parallel downloads";
+                hint: "Lower it if your connection struggles. Applies after a restart.";
+                value <=> Prefs.downloads;
+            }
+            NumberRow {
+                title: "Parallel disk writes";
+                hint: "Lower it if you see file errors. Applies after a restart.";
+                value <=> Prefs.writes;
             }
 
-            Text {
+            Heading {
                 text: "Privacy";
-                color: Theme.accent;
-                font-size: 13px;
-                font-weight: 700;
             }
-            HorizontalLayout {
-                spacing: 16px;
-                Label {
-                    title: "Send anonymous usage statistics to Modrinth";
-                    hint: "Off by default. ISL is not made by Modrinth, so nothing is sent unless you turn this on.";
-                }
-                Switch {
-                    checked <=> root.telemetry;
-                }
+            SwitchRow {
+                title: "Send anonymous usage statistics to Modrinth";
+                hint: "Off by default. ISL is not made by Modrinth, so nothing is sent unless you turn this on.";
+                checked <=> Prefs.telemetry;
+            }
+            SwitchRow {
+                title: "Discord Rich Presence";
+                hint: "Show ISL as your activity on Discord. Applies after a restart.";
+                checked <=> Prefs.discord-rpc;
             }
 
-            Text {
+            Heading {
                 text: "About";
-                color: Theme.accent;
-                font-size: 13px;
-                font-weight: 700;
             }
             Text {
                 text: "ISL - Insider Minecraft Launcher, version " + root.version;

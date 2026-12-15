@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use anyhow::{Context, anyhow};
 use chrono::{DateTime, Utc};
 use minecraft_meta_manifest::minecraft::VersionType;
-use slint::{ModelRc, SharedString, VecModel, Weak};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel, Weak};
 use theseus::install::{InstallJobSnapshot, InstallJobStatus};
 use theseus::instance::InstallProjectWithDependenciesRequest;
 use theseus::logs::LogType;
@@ -47,7 +47,7 @@ use crate::view::{
     InstancePage, LogData, ProjectData, ShotData, SkinData, SkinsPage,
     Snapshot, VersionData, WorldData,
 };
-use crate::{APP_ID, AppWindow, VERSION, format, login};
+use crate::{APP_ID, AppWindow, Prefs, VERSION, format, login};
 
 /// How many instances the Home page lists under "Jump back in".
 const RECENT_LIMIT: usize = 6;
@@ -93,6 +93,223 @@ impl InstanceItem {
             ),
             blocked: metadata.launch_blocked || metadata.quarantined,
         }
+    }
+}
+
+/// Everything the Settings page edits, as the page holds it.
+#[derive(Clone, Debug)]
+struct SettingsForm {
+    theme: i32,
+    default_page: i32,
+    show_play_time: bool,
+    show_jump_in: bool,
+    show_skins: bool,
+    show_worlds_tab: bool,
+    show_screenshots_tab: bool,
+    memory: String,
+    java_args: String,
+    env_vars: String,
+    fullscreen: bool,
+    width: String,
+    height: String,
+    hide_on_start: bool,
+    refocus: bool,
+    pre_launch: String,
+    wrapper: String,
+    post_exit: String,
+    downloads: String,
+    writes: String,
+    telemetry: bool,
+    discord_rpc: bool,
+}
+
+impl SettingsForm {
+    /// What theseus stores, in the shape of the page.
+    fn from_settings(settings: &theseus::settings::Settings) -> Self {
+        use theseus::prelude::{DefaultPage, Theme};
+
+        Self {
+            theme: match settings.theme {
+                Theme::Light => 1,
+                Theme::Oled => 2,
+                _ => 0,
+            },
+            default_page: match settings.default_page {
+                DefaultPage::Home => 0,
+                DefaultPage::Library => 1,
+            },
+            show_play_time: settings.show_play_time,
+            show_jump_in: settings.show_jump_in,
+            show_skins: settings.show_skin_selector_in_sidebar,
+            show_worlds_tab: settings.show_worlds_tab_in_instances,
+            show_screenshots_tab: settings.show_screenshots_tab_in_instances,
+            memory: settings.memory.maximum.to_string(),
+            java_args: settings.extra_launch_args.join(" "),
+            env_vars: format::join_env_vars(&settings.custom_env_vars),
+            fullscreen: settings.force_fullscreen,
+            width: settings.game_resolution.0.to_string(),
+            height: settings.game_resolution.1.to_string(),
+            hide_on_start: settings.hide_on_process_start,
+            refocus: settings.refocus_on_game_close,
+            pre_launch: settings.hooks.pre_launch.clone().unwrap_or_default(),
+            wrapper: settings.hooks.wrapper.clone().unwrap_or_default(),
+            post_exit: settings.hooks.post_exit.clone().unwrap_or_default(),
+            downloads: settings.max_concurrent_downloads.to_string(),
+            writes: settings.max_concurrent_writes.to_string(),
+            telemetry: settings.telemetry,
+            discord_rpc: settings.discord_rpc,
+        }
+    }
+
+    /// Puts the values on the page. Must run on the UI thread.
+    fn write(&self, ui: &AppWindow) {
+        let prefs = ui.global::<Prefs>();
+        prefs.set_theme(self.theme);
+        prefs.set_default_page(self.default_page);
+        prefs.set_show_play_time(self.show_play_time);
+        prefs.set_show_jump_in(self.show_jump_in);
+        prefs.set_show_skins(self.show_skins);
+        prefs.set_show_worlds_tab(self.show_worlds_tab);
+        prefs.set_show_screenshots_tab(self.show_screenshots_tab);
+        prefs.set_memory(self.memory.clone().into());
+        prefs.set_java_args(self.java_args.clone().into());
+        prefs.set_env_vars(self.env_vars.clone().into());
+        prefs.set_fullscreen(self.fullscreen);
+        prefs.set_width(self.width.clone().into());
+        prefs.set_height(self.height.clone().into());
+        prefs.set_hide_on_start(self.hide_on_start);
+        prefs.set_refocus(self.refocus);
+        prefs.set_pre_launch(self.pre_launch.clone().into());
+        prefs.set_wrapper(self.wrapper.clone().into());
+        prefs.set_post_exit(self.post_exit.clone().into());
+        prefs.set_downloads(self.downloads.clone().into());
+        prefs.set_writes(self.writes.clone().into());
+        prefs.set_telemetry(self.telemetry);
+        prefs.set_discord_rpc(self.discord_rpc);
+    }
+
+    /// Reads the values from the page. Must run on the UI thread.
+    fn read(ui: &AppWindow) -> Self {
+        let prefs = ui.global::<Prefs>();
+        Self {
+            theme: prefs.get_theme(),
+            default_page: prefs.get_default_page(),
+            show_play_time: prefs.get_show_play_time(),
+            show_jump_in: prefs.get_show_jump_in(),
+            show_skins: prefs.get_show_skins(),
+            show_worlds_tab: prefs.get_show_worlds_tab(),
+            show_screenshots_tab: prefs.get_show_screenshots_tab(),
+            memory: prefs.get_memory().to_string(),
+            java_args: prefs.get_java_args().to_string(),
+            env_vars: prefs.get_env_vars().to_string(),
+            fullscreen: prefs.get_fullscreen(),
+            width: prefs.get_width().to_string(),
+            height: prefs.get_height().to_string(),
+            hide_on_start: prefs.get_hide_on_start(),
+            refocus: prefs.get_refocus(),
+            pre_launch: prefs.get_pre_launch().to_string(),
+            wrapper: prefs.get_wrapper().to_string(),
+            post_exit: prefs.get_post_exit().to_string(),
+            downloads: prefs.get_downloads().to_string(),
+            writes: prefs.get_writes().to_string(),
+            telemetry: prefs.get_telemetry(),
+            discord_rpc: prefs.get_discord_rpc(),
+        }
+    }
+
+    /// The numbers of the form, or what is wrong with them.
+    fn numbers(&self) -> Result<(u32, usize, usize, u16, u16), String> {
+        let memory = self
+            .memory
+            .trim()
+            .parse::<u32>()
+            .map_err(|_| "Memory must be a number of MB.".to_string())?;
+        if !(512..=65_536).contains(&memory) {
+            return Err("Memory must be between 512 and 65536 MB.".to_string());
+        }
+        let downloads = self
+            .downloads
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| "Parallel downloads must be a number.".to_string())?;
+        if !(1..=32).contains(&downloads) {
+            return Err("Parallel downloads must be between 1 and 32.".to_string());
+        }
+        let writes = self
+            .writes
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| "Parallel disk writes must be a number.".to_string())?;
+        if !(1..=32).contains(&writes) {
+            return Err("Parallel disk writes must be between 1 and 32.".to_string());
+        }
+        let size = |text: &str, name: &str| {
+            text.trim()
+                .parse::<u16>()
+                .ok()
+                .filter(|value| (100..=10_000).contains(value))
+                .ok_or_else(|| {
+                    format!("The window {name} must be between 100 and 10000.")
+                })
+        };
+        let width = size(&self.width, "width")?;
+        let height = size(&self.height, "height")?;
+        Ok((memory, downloads, writes, width, height))
+    }
+
+    /// Says what is wrong with the form, if anything.
+    fn check(&self) -> Result<(), String> {
+        self.numbers().map(|_| ())
+    }
+
+    /// Copies the form into theseus settings. Call [`Self::check`] first.
+    fn apply(&self, settings: &mut theseus::settings::Settings) {
+        use theseus::prelude::{DefaultPage, Hooks, Theme, WindowSize};
+
+        let Ok((memory, downloads, writes, width, height)) = self.numbers()
+        else {
+            return;
+        };
+
+        settings.theme = match self.theme {
+            1 => Theme::Light,
+            2 => Theme::Oled,
+            _ => Theme::Dark,
+        };
+        settings.default_page = if self.default_page == 1 {
+            DefaultPage::Library
+        } else {
+            DefaultPage::Home
+        };
+        settings.show_play_time = self.show_play_time;
+        settings.show_jump_in = self.show_jump_in;
+        settings.show_skin_selector_in_sidebar = self.show_skins;
+        settings.show_worlds_tab_in_instances = self.show_worlds_tab;
+        settings.show_screenshots_tab_in_instances = self.show_screenshots_tab;
+
+        settings.memory.maximum = memory;
+        settings.extra_launch_args = self
+            .java_args
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        settings.custom_env_vars = format::parse_env_vars(&self.env_vars);
+        settings.force_fullscreen = self.fullscreen;
+        settings.game_resolution = WindowSize(width, height);
+        settings.hide_on_process_start = self.hide_on_start;
+        settings.refocus_on_game_close = self.refocus;
+        settings.hooks = Hooks {
+            pre_launch: format::optional_text(&self.pre_launch),
+            wrapper: format::optional_text(&self.wrapper),
+            post_exit: format::optional_text(&self.post_exit),
+        };
+
+        settings.max_concurrent_downloads = downloads;
+        settings.max_concurrent_writes = writes;
+        settings.telemetry = self.telemetry;
+        settings.discord_rpc = self.discord_rpc;
+        // ISL shows no ads.
+        settings.personalized_ads = false;
     }
 }
 
@@ -322,26 +539,19 @@ impl Controller {
         window.on_login_open_browser(move || this.login_open_browser());
 
         let this = self.clone();
-        window.on_browse_search(move |query, kind| {
-            this.browse_search(query.to_string(), kind);
+        window.on_browse_search(move |query, kind, page| {
+            this.browse_search(
+                query.to_string(),
+                kind,
+                u32::try_from(page).unwrap_or(1).max(1),
+            );
         });
 
         let this = self.clone();
         window.on_browse_install(move |id| this.browse_install(id.to_string()));
 
         let this = self.clone();
-        window.on_settings_save(
-            move |memory, java_args, downloads, fullscreen, hide, telemetry| {
-                this.settings_save(
-                    memory.to_string(),
-                    java_args.to_string(),
-                    downloads.to_string(),
-                    fullscreen,
-                    hide,
-                    telemetry,
-                );
-            },
-        );
+        window.on_settings_save(move || this.settings_save());
 
         let this = self.clone();
         window.on_modrinth_sign_in(move || this.modrinth_sign_in());
@@ -788,6 +998,10 @@ impl Controller {
     async fn handle_event(&self, event: AppEvent) {
         match event {
             AppEvent::Process(payload) => {
+                let launched =
+                    matches!(payload.event, ProcessPayloadType::Launched);
+                let finished =
+                    matches!(payload.event, ProcessPayloadType::Finished);
                 {
                     let mut data = self.data();
                     match payload.event {
@@ -801,6 +1015,11 @@ impl Controller {
                     }
                 }
                 self.render();
+                if launched {
+                    self.on_game_started().await;
+                } else if finished {
+                    self.on_game_stopped().await;
+                }
             }
             AppEvent::Instance(payload) => {
                 let id = payload.instance_id;
@@ -1003,18 +1222,30 @@ impl Controller {
         let _ = self.ui.upgrade_in_event_loop(move |ui| ui.set_pick_open(open));
     }
 
-    fn browse_search(&self, query: String, kind: i32) {
+    /// Shows which page of the results is open and how many there are.
+    fn set_browse_pages(&self, page: u32, pages: u32) {
+        let items = format::pager_items(page, pages);
+        let page = i32::try_from(page).unwrap_or(1);
+        let pages = i32::try_from(pages).unwrap_or(1);
+        let _ = self.ui.upgrade_in_event_loop(move |ui| {
+            ui.set_browse_page(page);
+            ui.set_browse_pages(pages);
+            ui.set_browse_pager(ModelRc::new(VecModel::from(items)));
+        });
+    }
+
+    fn browse_search(&self, query: String, kind: i32, page: u32) {
         let seq = self.browse_seq.fetch_add(1, Ordering::SeqCst) + 1;
         self.set_browse_busy(true);
 
         let this = self.clone();
         self.rt.spawn(async move {
-            this.run_search(&query, kind, seq).await;
+            this.run_search(&query, kind, page, seq).await;
         });
     }
 
-    async fn run_search(&self, query: &str, kind: i32, seq: u64) {
-        let key = format::search_key(query, kind);
+    async fn run_search(&self, query: &str, kind: i32, page: u32, seq: u64) {
+        let key = format::search_key(query, kind, page);
         let result = theseus::cache::get_search_results_v3(&key, None).await;
 
         // A newer search started while this one was loading.
@@ -1024,6 +1255,14 @@ impl Controller {
 
         match result {
             Ok(found) => {
+                // Modrinth says how many results exist, which gives the
+                // number of pages for the page bar.
+                let pages = found.as_ref().map_or(1, |found| {
+                    format::page_count(
+                        found.result.total_hits,
+                        format::SEARCH_PAGE_SIZE,
+                    )
+                });
                 let items: Vec<BrowseItem> = found
                     .map(|found| {
                         found
@@ -1040,6 +1279,7 @@ impl Controller {
                     data.browse = items;
                     data.browse_kind = kind;
                 }
+                self.set_browse_pages(page.min(pages), pages);
                 self.set_browse_busy(false);
                 self.render();
                 self.fetch_icons(seq).await;
@@ -1363,7 +1603,8 @@ impl Controller {
             .upgrade_in_event_loop(move |ui| ui.set_settings_message(message.into()));
     }
 
-    /// Fills the Settings page with what theseus has stored.
+    /// Fills the Settings page with what theseus has stored. Runs once, when
+    /// the launcher starts.
     async fn reload_settings(&self) {
         let data_dir = theseus::settings::default_app_directory()
             .await
@@ -1372,21 +1613,19 @@ impl Controller {
 
         match theseus::settings::get().await {
             Ok(settings) => {
-                let memory = settings.memory.maximum.to_string();
-                let java_args = settings.extra_launch_args.join(" ");
-                let downloads = settings.max_concurrent_downloads.to_string();
-                let fullscreen = settings.force_fullscreen;
-                let hide = settings.hide_on_process_start;
-                let telemetry = settings.telemetry;
+                let form = SettingsForm::from_settings(&settings);
+                // The page ISL opens on; only when nobody moved away already.
+                let library_first = matches!(
+                    settings.default_page,
+                    theseus::prelude::DefaultPage::Library
+                );
 
                 let _ = self.ui.upgrade_in_event_loop(move |ui| {
-                    ui.set_settings_memory(memory.into());
-                    ui.set_settings_java_args(java_args.into());
-                    ui.set_settings_downloads(downloads.into());
-                    ui.set_settings_fullscreen(fullscreen);
-                    ui.set_settings_hide_on_start(hide);
-                    ui.set_settings_telemetry(telemetry);
+                    form.write(&ui);
                     ui.set_settings_data_dir(data_dir.into());
+                    if library_first && ui.get_page() == 0 {
+                        ui.set_page(1);
+                    }
                 });
             }
             Err(error) => {
@@ -1396,47 +1635,22 @@ impl Controller {
         }
     }
 
-    fn settings_save(
-        &self,
-        memory: String,
-        java_args: String,
-        downloads: String,
-        fullscreen: bool,
-        hide: bool,
-        telemetry: bool,
-    ) {
+    /// Saves what the Settings page holds.
+    fn settings_save(&self) {
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        let form = SettingsForm::read(&ui);
+        if let Err(message) = form.check() {
+            self.set_settings_message(&message);
+            return;
+        }
+
         let this = self.clone();
         self.rt.spawn(async move {
-            let Ok(memory) = memory.trim().parse::<u32>() else {
-                this.set_settings_message("Memory must be a number of MB.");
-                return;
-            };
-            if !(512..=65_536).contains(&memory) {
-                this.set_settings_message("Memory must be between 512 and 65536 MB.");
-                return;
-            }
-            let Ok(downloads) = downloads.trim().parse::<usize>() else {
-                this.set_settings_message("Parallel downloads must be a number.");
-                return;
-            };
-            if !(1..=32).contains(&downloads) {
-                this.set_settings_message("Parallel downloads must be between 1 and 32.");
-                return;
-            }
-
             let result = async {
                 let mut settings = theseus::settings::get().await?;
-                settings.memory.maximum = memory;
-                settings.extra_launch_args = java_args
-                    .split_whitespace()
-                    .map(str::to_string)
-                    .collect();
-                settings.max_concurrent_downloads = downloads;
-                settings.force_fullscreen = fullscreen;
-                settings.hide_on_process_start = hide;
-                settings.telemetry = telemetry;
-                // ISL shows no ads.
-                settings.personalized_ads = false;
+                form.apply(&mut settings);
                 theseus::settings::set(settings).await
             }
             .await;
@@ -1449,6 +1663,35 @@ impl Controller {
                 }
             }
         });
+    }
+
+    /// Minimizes the launcher when a game starts, if Settings ask for it.
+    async fn on_game_started(&self) {
+        let hide = theseus::settings::get()
+            .await
+            .is_ok_and(|settings| settings.hide_on_process_start);
+        if hide {
+            let _ = self
+                .ui
+                .upgrade_in_event_loop(|ui| ui.window().set_minimized(true));
+        }
+    }
+
+    /// Brings the launcher back when the last game closes, if Settings ask
+    /// for it.
+    async fn on_game_stopped(&self) {
+        if !self.data().running.is_empty() {
+            return;
+        }
+        let refocus = theseus::settings::get()
+            .await
+            .is_ok_and(|settings| settings.refocus_on_game_close);
+        if refocus {
+            let _ = self.ui.upgrade_in_event_loop(|ui| {
+                ui.window().set_minimized(false);
+                let _ = ui.window().show();
+            });
+        }
     }
 
     fn open_data_folder(&self) {

@@ -1,7 +1,37 @@
 import { ScrollView, LineEdit, TextEdit, Switch } from "std-widgets.slint";
-import { Theme } from "theme.slint";
+import { Theme, Prefs } from "theme.slint";
 import { InstanceRow, ContentRow, LogRow, WorldRow, ShotRow } from "types.slint";
 import { PrimaryButton, GhostButton, ProgressBar } from "components.slint";
+
+// One tab of the instance page.
+component TabChip inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked();
+
+    height: 30px;
+    min-width: 100px;
+    border-radius: 15px;
+    border-width: 1px;
+    border-color: root.selected ? Theme.accent : Theme.border;
+    background: root.selected ? Theme.surface-hover : transparent;
+
+    Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: root.selected ? Theme.accent : Theme.text;
+        font-size: 13px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
 
 export component InstancePage inherits VerticalLayout {
     in property <InstanceRow> info;
@@ -14,6 +44,11 @@ export component InstancePage inherits VerticalLayout {
     in property <string> error;
     // 0 = content, 1 = worlds, 2 = screenshots, 3 = logs, 4 = settings.
     in-out property <int> tab: 0;
+
+    function open-tab(index: int) {
+        root.tab = index;
+        root.confirm-delete = false;
+    }
     callback back();
     callback play();
     callback stop();
@@ -151,29 +186,40 @@ export component InstancePage inherits VerticalLayout {
         spacing: 8px;
         alignment: start;
 
-        for label[index] in ["Content", "Worlds", "Screenshots", "Logs", "Settings"]: Rectangle {
-            height: 30px;
-            min-width: 100px;
-            border-radius: 15px;
-            border-width: 1px;
-            border-color: root.tab == index ? Theme.accent : Theme.border;
-            background: root.tab == index ? Theme.surface-hover : transparent;
-
-            Text {
-                width: parent.width;
-                height: parent.height;
-                text: label;
-                color: root.tab == index ? Theme.accent : Theme.text;
-                font-size: 13px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+        TabChip {
+            text: "Content";
+            selected: root.tab == 0;
+            clicked => {
+                root.open-tab(0);
             }
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    root.tab = index;
-                    root.confirm-delete = false;
-                }
+        }
+        // Settings can hide the Worlds and Screenshots tabs.
+        if Prefs.show-worlds-tab: TabChip {
+            text: "Worlds";
+            selected: root.tab == 1;
+            clicked => {
+                root.open-tab(1);
+            }
+        }
+        if Prefs.show-screenshots-tab: TabChip {
+            text: "Screenshots";
+            selected: root.tab == 2;
+            clicked => {
+                root.open-tab(2);
+            }
+        }
+        TabChip {
+            text: "Logs";
+            selected: root.tab == 3;
+            clicked => {
+                root.open-tab(3);
+            }
+        }
+        TabChip {
+            text: "Settings";
+            selected: root.tab == 4;
+            clicked => {
+                root.open-tab(4);
             }
         }
     }

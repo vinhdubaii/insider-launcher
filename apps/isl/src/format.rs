@@ -107,12 +107,20 @@ pub fn project_type(kind: i32) -> &'static str {
     }
 }
 
+/// How many results one page of the Browse tab shows.
+pub const SEARCH_PAGE_SIZE: u32 = 20;
+
 /// Builds the query string of a Modrinth v3 search, the same way the
 /// Modrinth app does. An empty search lists the most downloaded projects.
-pub fn search_key(query: &str, kind: i32) -> String {
+/// `page` starts at 1, the first page has no `offset`.
+pub fn search_key(query: &str, kind: i32, page: u32) -> String {
     let query = query.trim();
     let mut params = url::form_urlencoded::Serializer::new(String::new());
-    params.append_pair("limit", "20");
+    params.append_pair("limit", &SEARCH_PAGE_SIZE.to_string());
+    let offset = page.saturating_sub(1).saturating_mul(SEARCH_PAGE_SIZE);
+    if offset > 0 {
+        params.append_pair("offset", &offset.to_string());
+    }
     params.append_pair(
         "index",
         if query.is_empty() { "downloads" } else { "relevance" },
@@ -125,6 +133,68 @@ pub fn search_key(query: &str, kind: i32) -> String {
         &format!("project_types = `{}`", project_type(kind)),
     );
     format!("?{}", params.finish())
+}
+
+/// Reads environment variables typed as `NAME=value NAME2=value2`. Words
+/// without a name in front of the `=` are ignored, like the Modrinth app does.
+pub fn parse_env_vars(input: &str) -> Vec<(String, String)> {
+    input
+        .split_whitespace()
+        .filter_map(|entry| {
+            let (name, value) = entry.split_once('=')?;
+            (!name.is_empty()).then(|| (name.to_string(), value.to_string()))
+        })
+        .collect()
+}
+
+/// The text box version of [`parse_env_vars`].
+pub fn join_env_vars(vars: &[(String, String)]) -> String {
+    vars.iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A text box value for an optional setting: empty means not set.
+pub fn optional_text(input: &str) -> Option<String> {
+    let input = input.trim();
+    (!input.is_empty()).then(|| input.to_string())
+}
+
+/// Number of pages for `total_hits` results, never less than one.
+pub fn page_count(total_hits: u32, per_page: u32) -> u32 {
+    let per_page = per_page.max(1);
+    total_hits.div_ceil(per_page).max(1)
+}
+
+/// What the page bar shows: page numbers, with `PAGER_GAP` where pages were
+/// skipped. It looks like the Modrinth website: the first page, the pages
+/// around the current one, then the last page (`1 2 ... 970`).
+pub const PAGER_GAP: i32 = -1;
+
+pub fn pager_items(current: u32, total: u32) -> Vec<i32> {
+    if total <= 1 {
+        return Vec::new();
+    }
+    let current = current.clamp(1, total);
+
+    // Show everything while it fits.
+    if total <= 7 {
+        return (1..=total).map(|page| page as i32).collect();
+    }
+
+    let mut items = vec![1];
+    let from = current.saturating_sub(1).max(2);
+    let to = (current + 1).min(total - 1);
+    if from > 2 {
+        items.push(PAGER_GAP);
+    }
+    items.extend((from..=to).map(|page| page as i32));
+    if to < total - 1 {
+        items.push(PAGER_GAP);
+    }
+    items.push(total as i32);
+    items
 }
 
 #[cfg(test)]
@@ -152,13 +222,69 @@ mod tests {
     #[test]
     fn search_key_matches_the_modrinth_app() {
         assert_eq!(
-            search_key("", 0),
+            search_key("", 0, 1),
             "?limit=20&index=downloads&new_filters=project_types+%3D+%60mod%60"
         );
         assert_eq!(
-            search_key("  sodium extra ", 3),
+            search_key("  sodium extra ", 3, 1),
             "?limit=20&index=relevance&query=sodium+extra&new_filters=project_types+%3D+%60shader%60"
         );
+    }
+
+    #[test]
+    fn search_key_adds_an_offset_after_the_first_page() {
+        assert_eq!(
+            search_key("", 0, 3),
+            "?limit=20&offset=40&index=downloads&new_filters=project_types+%3D+%60mod%60"
+        );
+        // Page 0 is treated like page 1.
+        assert_eq!(search_key("", 0, 0), search_key("", 0, 1));
+    }
+
+    #[test]
+    fn env_vars_round_trip() {
+        let vars = parse_env_vars("  A=1  B=two=2 =bad plain C= ");
+        assert_eq!(
+            vars,
+            vec![
+                ("A".to_string(), "1".to_string()),
+                ("B".to_string(), "two=2".to_string()),
+                ("C".to_string(), String::new()),
+            ]
+        );
+        assert_eq!(join_env_vars(&vars), "A=1 B=two=2 C=");
+        assert!(parse_env_vars("   ").is_empty());
+    }
+
+    #[test]
+    fn optional_text_trims_and_drops_empty() {
+        assert_eq!(optional_text("  wrapper --x "), Some("wrapper --x".to_string()));
+        assert_eq!(optional_text("   "), None);
+    }
+
+    #[test]
+    fn page_count_rounds_up() {
+        assert_eq!(page_count(0, 20), 1);
+        assert_eq!(page_count(20, 20), 1);
+        assert_eq!(page_count(21, 20), 2);
+        assert_eq!(page_count(19_400, 20), 970);
+        assert_eq!(page_count(5, 0), 5);
+    }
+
+    #[test]
+    fn pager_items_follow_the_modrinth_layout() {
+        assert!(pager_items(1, 1).is_empty());
+        assert_eq!(pager_items(2, 5), vec![1, 2, 3, 4, 5]);
+        assert_eq!(pager_items(1, 970), vec![1, 2, PAGER_GAP, 970]);
+        assert_eq!(pager_items(2, 970), vec![1, 2, 3, PAGER_GAP, 970]);
+        assert_eq!(
+            pager_items(50, 970),
+            vec![1, PAGER_GAP, 49, 50, 51, PAGER_GAP, 970]
+        );
+        assert_eq!(pager_items(969, 970), vec![1, PAGER_GAP, 968, 969, 970]);
+        assert_eq!(pager_items(970, 970), vec![1, PAGER_GAP, 969, 970]);
+        // A page past the end is clamped.
+        assert_eq!(pager_items(5000, 970), pager_items(970, 970));
     }
 
     #[test]

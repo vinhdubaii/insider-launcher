@@ -1,4 +1,5 @@
-import { Theme } from "theme.slint";
+import { Palette } from "std-widgets.slint";
+import { Theme, Prefs } from "theme.slint";
 import { InstanceRow, AccountRow, BrowseRow, DocBlock, ProjectInfo, VersionRow, ContentRow, LogRow, WorldRow, SkinRow, ShotRow, CapeRow } from "types.slint";
 import { NavItem } from "components.slint";
 import { HomePage, LibraryPage, BrowsePage, AccountsPage } from "pages.slint";
@@ -14,6 +15,7 @@ import { SkinEditorPage } from "skin-editor-page.slint";
 import { ElyLoginDialog } from "ely-login-dialog.slint";
 
 export { InstanceRow, AccountRow, BrowseRow, DocBlock, ProjectInfo, VersionRow, ContentRow, LogRow, WorldRow, SkinRow, ShotRow, CapeRow }
+export { Prefs }
 
 export component AppWindow inherits Window {
     title: "ISL - Insider Minecraft Launcher";
@@ -22,6 +24,15 @@ export component AppWindow inherits Window {
     preferred-width: 1100px;
     preferred-height: 700px;
     background: Theme.bg;
+
+    // The standard widgets (text boxes, switches) follow the theme as well.
+    property <ColorScheme> scheme: Prefs.theme == 1 ? ColorScheme.light : ColorScheme.dark;
+    init => {
+        Palette.color-scheme = root.scheme;
+    }
+    changed scheme => {
+        Palette.color-scheme = root.scheme;
+    }
 
     // 0 = Home, 1 = Library, 2 = Browse, 3 = Accounts, 4 = Project, 5 = Instance,
     // 6 = Settings, 7 = Skins, 8 = Skin editor.
@@ -65,8 +76,13 @@ export component AppWindow inherits Window {
     in property <[BrowseRow]> browse-results;
     in property <bool> browse-busy: false;
     in-out property <int> browse-kind: 0;
+    // Page bar: the open page (from 1), how many pages exist, and what the
+    // bar shows (page numbers, -1 stands for a gap).
+    in property <int> browse-page: 1;
+    in property <int> browse-pages: 1;
+    in property <[int]> browse-pager: [];
     in property <bool> pick-open: false;
-    callback browse-search(string, int);
+    callback browse-search(string, int, int);
     callback browse-install(string);
     callback pick-choose(string);
     callback pick-cancel();
@@ -111,16 +127,10 @@ export component AppWindow inherits Window {
     callback editor-save();
     callback editor-export();
 
-    // Settings page.
-    in-out property <string> settings-memory: "";
-    in-out property <string> settings-java-args: "";
-    in-out property <string> settings-downloads: "";
-    in-out property <bool> settings-fullscreen: false;
-    in-out property <bool> settings-hide-on-start: false;
-    in-out property <bool> settings-telemetry: false;
+    // Settings page. What the page edits lives in the `Prefs` global.
     in property <string> settings-data-dir: "";
     in property <string> settings-message: "";
-    callback settings-save(string, string, string, bool, bool, bool);
+    callback settings-save();
     in property <string> modrinth-user: "";
     in property <int> modrinth-step: 0;
     in property <string> modrinth-error: "";
@@ -219,7 +229,7 @@ export component AppWindow inherits Window {
                     clicked => {
                         root.page = 2;
                         if (root.browse-results.length == 0) {
-                            root.browse-search("", root.browse-kind);
+                            root.browse-search("", root.browse-kind, 1);
                         }
                     }
                 }
@@ -230,7 +240,7 @@ export component AppWindow inherits Window {
                         root.page = 3;
                     }
                 }
-                NavItem {
+                if Prefs.show-skins: NavItem {
                     text: "Skins";
                     selected: root.page == 7 || root.page == 8;
                     clicked => {
@@ -376,12 +386,6 @@ export component AppWindow inherits Window {
                     }
                 }
                 if root.page == 6: SettingsPage {
-                    memory <=> root.settings-memory;
-                    java-args <=> root.settings-java-args;
-                    downloads <=> root.settings-downloads;
-                    fullscreen <=> root.settings-fullscreen;
-                    hide-on-start <=> root.settings-hide-on-start;
-                    telemetry <=> root.settings-telemetry;
                     data-dir: root.settings-data-dir;
                     version: root.app-version;
                     message: root.settings-message;
@@ -398,14 +402,7 @@ export component AppWindow inherits Window {
                         root.modrinth-sign-out();
                     }
                     save => {
-                        root.settings-save(
-                            root.settings-memory,
-                            root.settings-java-args,
-                            root.settings-downloads,
-                            root.settings-fullscreen,
-                            root.settings-hide-on-start,
-                            root.settings-telemetry,
-                        );
+                        root.settings-save();
                     }
                     open-data-folder => {
                         root.open-data-folder();
@@ -475,8 +472,11 @@ export component AppWindow inherits Window {
                     kind <=> root.browse-kind;
                     results: root.browse-results;
                     busy: root.browse-busy;
-                    search(query, kind) => {
-                        root.browse-search(query, kind);
+                    page: root.browse-page;
+                    pages: root.browse-pages;
+                    pager: root.browse-pager;
+                    search(query, kind, page) => {
+                        root.browse-search(query, kind, page);
                     }
                     install(id) => {
                         root.browse-install(id);

@@ -1,4 +1,4 @@
-import { Theme } from "theme.slint";
+import { Theme, Prefs } from "theme.slint";
 import { InstanceRow, BrowseRow } from "types.slint";
 
 // Filled accent button. Set `danger` for destructive actions.
@@ -180,7 +180,7 @@ export component InstanceCard inherits Rectangle {
                 overflow: elide;
             }
             Text {
-                text: root.info.detail + "  •  " + root.info.played;
+                text: Prefs.show-play-time ? root.info.detail + "  •  " + root.info.played : root.info.detail;
                 color: Theme.text-dim;
                 font-size: 12px;
                 overflow: elide;

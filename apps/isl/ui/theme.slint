@@ -1,14 +1,56 @@
-// Shared colors and sizes for every ISL screen.
+// Everything the Settings page edits. It is a global so the pages that are
+// affected (sidebar, Home, instance tabs...) can read it directly, and so the
+// controller can fill it and read it back without a long list of arguments.
+export global Prefs {
+    // 0 = dark, 1 = light, 2 = OLED (pure black).
+    in-out property <int> theme: 0;
+    // 0 = Home, 1 = Library: the page ISL opens on.
+    in-out property <int> default-page: 0;
+
+    // Appearance and what is shown.
+    in-out property <bool> show-play-time: true;
+    in-out property <bool> show-jump-in: true;
+    in-out property <bool> show-skins: true;
+    in-out property <bool> show-worlds-tab: true;
+    in-out property <bool> show-screenshots-tab: false;
+
+    // Game.
+    in-out property <string> memory: "";
+    in-out property <string> java-args: "";
+    in-out property <string> env-vars: "";
+    in-out property <bool> fullscreen: false;
+    in-out property <string> width: "";
+    in-out property <string> height: "";
+    in-out property <bool> hide-on-start: false;
+    in-out property <bool> refocus: false;
+
+    // Launch hooks.
+    in-out property <string> pre-launch: "";
+    in-out property <string> wrapper: "";
+    in-out property <string> post-exit: "";
+
+    // Downloads.
+    in-out property <string> downloads: "";
+    in-out property <string> writes: "";
+
+    // Privacy.
+    in-out property <bool> telemetry: false;
+    in-out property <bool> discord-rpc: false;
+}
+
+// Shared colors and sizes for every ISL screen. The colors follow the theme
+// that is picked in Settings.
 export global Theme {
-    out property <color> bg: #14161a;
-    out property <color> sidebar: #101216;
-    out property <color> surface: #1c1f24;
-    out property <color> surface-hover: #252931;
-    out property <color> border: #2c3038;
-    out property <color> text: #e8eaed;
-    out property <color> text-dim: #9aa0aa;
-    out property <color> accent: #1bd96a;
-    out property <color> accent-text: #08150d;
-    out property <color> danger: #ff496e;
+    out property <int> mode: Prefs.theme;
+    out property <color> bg: root.mode == 1 ? #f4f5f7 : (root.mode == 2 ? #000000 : #14161a);
+    out property <color> sidebar: root.mode == 1 ? #ffffff : (root.mode == 2 ? #000000 : #101216);
+    out property <color> surface: root.mode == 1 ? #ffffff : (root.mode == 2 ? #0c0d10 : #1c1f24);
+    out property <color> surface-hover: root.mode == 1 ? #e8eaee : (root.mode == 2 ? #1a1c21 : #252931);
+    out property <color> border: root.mode == 1 ? #d3d6dd : (root.mode == 2 ? #23262c : #2c3038);
+    out property <color> text: root.mode == 1 ? #1a1c20 : #e8eaed;
+    out property <color> text-dim: root.mode == 1 ? #5b6270 : #9aa0aa;
+    out property <color> accent: root.mode == 1 ? #0f9f4f : #1bd96a;
+    out property <color> accent-text: root.mode == 1 ? #ffffff : #08150d;
+    out property <color> danger: root.mode == 1 ? #d62b50 : #ff496e;
     out property <length> radius: 10px;
 }

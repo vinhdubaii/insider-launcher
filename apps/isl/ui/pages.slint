@@ -1,5 +1,5 @@
 import { ScrollView, LineEdit } from "std-widgets.slint";
-import { Theme } from "theme.slint";
+import { Theme, Prefs } from "theme.slint";
 import { InstanceRow, AccountRow, BrowseRow } from "types.slint";
 import { PrimaryButton, GhostButton, InstanceCard, BrowseCard } from "components.slint";
 
@@ -87,18 +87,18 @@ export component HomePage inherits VerticalLayout {
         }
     }
 
-    Text {
+    if Prefs.show-jump-in: Text {
         text: "Jump back in";
         color: Theme.text;
         font-size: 16px;
         font-weight: 700;
     }
 
-    if root.recent.length == 0: EmptyHint {
+    if Prefs.show-jump-in && root.recent.length == 0: EmptyHint {
         text: "Nothing here yet. Instances you play will show up here.";
     }
 
-    ScrollView {
+    if Prefs.show-jump-in: ScrollView {
         VerticalLayout {
             spacing: 10px;
             for item in root.recent: InstanceCard {
@@ -185,17 +185,64 @@ export component LibraryPage inherits VerticalLayout {
     }
 }
 
+// One button of the page bar.
+component PagerButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected: false;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 32px;
+    min-width: 32px;
+    border-radius: 16px;
+    background: root.selected ? Theme.accent.with-alpha(0.25)
+        : (touch.has-hover && root.enabled ? Theme.surface-hover : transparent);
+
+    Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: root.selected ? Theme.accent
+            : (root.enabled ? Theme.text : Theme.text-dim);
+        font-size: 14px;
+        font-weight: root.selected ? 700 : 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        enabled: root.enabled && !root.selected;
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
 export component BrowsePage inherits VerticalLayout {
     // 0 = mods, 1 = modpacks, 2 = resource packs, 3 = shaders.
     in-out property <int> kind: 0;
     in property <[BrowseRow]> results;
     in property <bool> busy;
-    callback search(string, int);
+    // The open page (from 1), how many pages exist and what the page bar
+    // shows: page numbers, -1 stands for a gap ("...").
+    in property <int> page: 1;
+    in property <int> pages: 1;
+    in property <[int]> pager;
+    callback search(string, int, int);
     callback install(string);
     callback open(string);
 
     padding: 28px;
     spacing: 14px;
+
+    // Opens a page of the results and shows its first row.
+    function go-to(target: int) {
+        if (target < 1 || target > root.pages || target == root.page) {
+            return;
+        }
+        list.content-y = 0;
+        root.search(query.text, root.kind, target);
+    }
 
     PageHeader {
         title: "Browse";
@@ -208,13 +255,13 @@ export component BrowsePage inherits VerticalLayout {
         query := LineEdit {
             placeholder-text: "Search Modrinth";
             accepted(text) => {
-                root.search(text, root.kind);
+                root.search(text, root.kind, 1);
             }
         }
         PrimaryButton {
             text: "Search";
             clicked => {
-                root.search(query.text, root.kind);
+                root.search(query.text, root.kind, 1);
             }
         }
     }
@@ -244,7 +291,7 @@ export component BrowsePage inherits VerticalLayout {
                 mouse-cursor: pointer;
                 clicked => {
                     root.kind = index;
-                    root.search(query.text, index);
+                    root.search(query.text, index, 1);
                 }
             }
         }
@@ -259,7 +306,7 @@ export component BrowsePage inherits VerticalLayout {
         text: "No results.";
     }
 
-    ScrollView {
+    list := ScrollView {
         VerticalLayout {
             spacing: 10px;
             for item in root.results: BrowseCard {
@@ -270,6 +317,36 @@ export component BrowsePage inherits VerticalLayout {
                 install => {
                     root.install(item.id);
                 }
+            }
+        }
+    }
+
+    // Page bar, like the one on modrinth.com: "<  1 2 ... 970  >".
+    if root.pages > 1: HorizontalLayout {
+        alignment: end;
+        spacing: 6px;
+        height: 34px;
+
+        PagerButton {
+            text: "<";
+            enabled: root.page > 1;
+            clicked => {
+                root.go-to(root.page - 1);
+            }
+        }
+        for item in root.pager: PagerButton {
+            text: item == -1 ? "..." : "\{item}";
+            selected: item == root.page;
+            enabled: item != -1;
+            clicked => {
+                root.go-to(item);
+            }
+        }
+        PagerButton {
+            text: ">";
+            enabled: root.page < root.pages;
+            clicked => {
+                root.go-to(root.page + 1);
             }
         }
     }
