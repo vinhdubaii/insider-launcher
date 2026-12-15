@@ -11,7 +11,7 @@ export component PickInstanceDialog inherits Rectangle {
     callback cancel();
 
     visible: root.open;
-    background: #000000b0;
+    background: Theme.overlay;
 
     // Swallow clicks so the page below cannot be used while the dialog is open.
     TouchArea { }

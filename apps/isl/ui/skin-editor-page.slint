@@ -1,6 +1,6 @@
-import { LineEdit, Switch } from "std-widgets.slint";
+import { LineEdit } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { PrimaryButton, GhostButton } from "components.slint";
+import { PrimaryButton, GhostButton, Toggle } from "components.slint";
 
 // Draws a skin pixel by pixel.
 export component SkinEditorPage inherits VerticalLayout {
@@ -129,14 +129,14 @@ export component SkinEditorPage inherits VerticalLayout {
                     height: 30px;
                     border-radius: 15px;
                     border-width: 1px;
-                    border-color: root.tool == index ? Theme.accent : Theme.border;
+                    border-color: root.tool == index ? Theme.accent-bright : Theme.border;
                     background: root.tool == index ? Theme.surface-hover : transparent;
 
                     Text {
                         width: parent.width;
                         height: parent.height;
                         text: label;
-                        color: root.tool == index ? Theme.accent : Theme.text;
+                        color: root.tool == index ? Theme.accent-bright : Theme.text;
                         font-size: 12px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
@@ -225,7 +225,7 @@ export component SkinEditorPage inherits VerticalLayout {
                     font-size: 13px;
                     vertical-alignment: center;
                 }
-                Switch {
+                Toggle {
                     checked <=> root.slim;
                     toggled => {
                         root.slim-changed(root.slim);

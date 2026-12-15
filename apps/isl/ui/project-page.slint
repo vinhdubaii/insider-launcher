@@ -12,7 +12,7 @@ component DocBlockView inherits VerticalLayout {
         text: root.block.styled;
         default-color: Theme.text;
         default-font-size: 14px;
-        link-color: Theme.accent;
+        link-color: Theme.accent-bright;
         link-clicked(url) => {
             root.link-clicked(url);
         }
@@ -29,13 +29,13 @@ component DocBlockView inherits VerticalLayout {
 
         Rectangle {
             width: 3px;
-            background: Theme.accent;
+            background: Theme.accent-bright;
         }
         StyledText {
             text: root.block.styled;
             default-color: Theme.text-dim;
             default-font-size: 14px;
-            link-color: Theme.accent;
+            link-color: Theme.accent-bright;
             link-clicked(url) => {
                 root.link-clicked(url);
             }
@@ -184,14 +184,14 @@ export component ProjectPage inherits VerticalLayout {
             min-width: 100px;
             border-radius: 15px;
             border-width: 1px;
-            border-color: root.tab == index ? Theme.accent : Theme.border;
+            border-color: root.tab == index ? Theme.accent-bright : Theme.border;
             background: root.tab == index ? Theme.surface-hover : transparent;
 
             Text {
                 width: parent.width;
                 height: parent.height;
                 text: label;
-                color: root.tab == index ? Theme.accent : Theme.text;
+                color: root.tab == index ? Theme.accent-bright : Theme.text;
                 font-size: 13px;
                 horizontal-alignment: center;
                 vertical-alignment: center;

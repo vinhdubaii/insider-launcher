@@ -14,7 +14,7 @@ export component LoginDialog inherits Rectangle {
     callback open-browser();
 
     visible: root.step != 0;
-    background: #000000b0;
+    background: Theme.overlay;
 
     // Swallow clicks so the page below cannot be used while the dialog is open.
     TouchArea { }
@@ -57,7 +57,7 @@ export component LoginDialog inherits Rectangle {
             }
             if root.step == 2: Text {
                 text: "Signing in...";
-                color: Theme.accent;
+                color: Theme.accent-bright;
                 font-size: 13px;
             }
 

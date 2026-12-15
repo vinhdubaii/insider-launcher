@@ -1,5 +1,5 @@
-import { Theme, Prefs } from "theme.slint";
-import { InstanceRow, BrowseRow } from "types.slint";
+import { Theme } from "theme.slint";
+import { BrowseRow } from "types.slint";
 
 // Filled accent button. Set `danger` for destructive actions.
 export component PrimaryButton inherits Rectangle {
@@ -9,14 +9,14 @@ export component PrimaryButton inherits Rectangle {
     callback clicked();
 
     height: 34px;
-    min-width: 92px;
+    min-width: max(92px, primary-label.preferred-width + 28px);
     border-radius: 8px;
     opacity: root.enabled ? 1.0 : 0.55;
     background: !root.enabled ? Theme.surface-hover
         : root.danger ? (area.has-hover ? Theme.danger.brighter(0.15) : Theme.danger)
         : (area.has-hover ? Theme.accent.brighter(0.15) : Theme.accent);
 
-    Text {
+    primary-label := Text {
         width: parent.width;
         height: parent.height;
         text: root.text;
@@ -43,14 +43,14 @@ export component GhostButton inherits Rectangle {
     callback clicked();
 
     height: 34px;
-    min-width: 80px;
+    min-width: max(80px, ghost-label.preferred-width + 28px);
     border-radius: 8px;
     border-width: 1px;
     border-color: Theme.border;
     opacity: root.enabled ? 1.0 : 0.5;
     background: root.enabled && area.has-hover ? Theme.surface-hover : transparent;
 
-    Text {
+    ghost-label := Text {
         width: parent.width;
         height: parent.height;
         text: root.text;
@@ -69,35 +69,42 @@ export component GhostButton inherits Rectangle {
     }
 }
 
-// One entry of the left navigation.
-export component NavItem inherits Rectangle {
-    in property <string> text;
-    in property <bool> selected;
-    callback clicked();
+// An on/off switch in the accent color.
+export component Toggle inherits Rectangle {
+    in-out property <bool> checked;
+    in property <bool> enabled: true;
+    callback toggled();
 
-    height: 38px;
-    border-radius: 8px;
-    background: root.selected ? Theme.surface-hover
-        : area.has-hover ? Theme.surface : transparent;
+    width: 46px;
+    height: 26px;
+    border-radius: 13px;
+    opacity: root.enabled ? 1.0 : 0.5;
+    background: root.checked ? Theme.accent : Theme.border;
 
-    HorizontalLayout {
-        padding-left: 14px;
-        padding-right: 14px;
-        alignment: start;
+    animate background {
+        duration: 120ms;
+    }
 
-        Text {
-            text: root.text;
-            color: root.selected ? Theme.accent : Theme.text;
-            font-size: 14px;
-            font-weight: root.selected ? 700 : 400;
-            vertical-alignment: center;
+    Rectangle {
+        x: root.checked ? parent.width - self.width - 4px : 4px;
+        y: 4px;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: root.checked ? Theme.accent-text : Theme.text;
+
+        animate x {
+            duration: 120ms;
+            easing: ease-out;
         }
     }
 
-    area := TouchArea {
+    TouchArea {
+        enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => {
-            root.clicked();
+            root.checked = !root.checked;
+            root.toggled();
         }
     }
 }
@@ -119,130 +126,6 @@ export component ProgressBar inherits Rectangle {
     }
 }
 
-// A row in the instance list with its Play / Stop controls.
-export component InstanceCard inherits Rectangle {
-    in property <InstanceRow> info;
-    callback play();
-    callback stop();
-    callback folder();
-    callback open();
-
-    height: 76px;
-    border-radius: Theme.radius;
-    background: card-area.has-hover ? Theme.surface-hover : Theme.surface;
-
-    card-area := TouchArea {
-        mouse-cursor: pointer;
-        clicked => {
-            root.open();
-        }
-    }
-
-    HorizontalLayout {
-        padding: 12px;
-        spacing: 14px;
-
-        // Icon, or the first letter of the name when there is none.
-        Rectangle {
-            width: 52px;
-            height: 52px;
-            border-radius: 10px;
-            background: Theme.border;
-            clip: true;
-
-            if root.info.has-icon: Image {
-                width: parent.width;
-                height: parent.height;
-                source: root.info.icon;
-                image-fit: cover;
-            }
-            if !root.info.has-icon: Text {
-                width: parent.width;
-                height: parent.height;
-                text: root.info.initial;
-                color: Theme.text-dim;
-                font-size: 22px;
-                font-weight: 700;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-        }
-
-        VerticalLayout {
-            alignment: center;
-            spacing: 3px;
-
-            Text {
-                text: root.info.name;
-                color: Theme.text;
-                font-size: 15px;
-                font-weight: 700;
-                overflow: elide;
-            }
-            Text {
-                text: Prefs.show-play-time ? root.info.detail + "  •  " + root.info.played : root.info.detail;
-                color: Theme.text-dim;
-                font-size: 12px;
-                overflow: elide;
-            }
-        }
-
-        // Install progress, only while installing.
-        if root.info.state == 1 && root.info.progress > 0: VerticalLayout {
-            width: 140px;
-            alignment: center;
-            spacing: 4px;
-
-            Text {
-                text: "Installing " + round(root.info.progress * 100) + "%";
-                color: Theme.text-dim;
-                font-size: 11px;
-            }
-            ProgressBar {
-                value: root.info.progress;
-            }
-        }
-
-        VerticalLayout {
-            alignment: center;
-            width: 92px;
-
-            if root.info.state == 0: PrimaryButton {
-                text: "Play";
-                clicked => {
-                    root.play();
-                }
-            }
-            if root.info.state == 1: PrimaryButton {
-                text: "Starting";
-                enabled: false;
-            }
-            if root.info.state == 2: PrimaryButton {
-                text: "Stop";
-                danger: true;
-                clicked => {
-                    root.stop();
-                }
-            }
-            if root.info.state == 3: PrimaryButton {
-                text: "Unavailable";
-                enabled: false;
-            }
-        }
-
-        VerticalLayout {
-            alignment: center;
-
-            GhostButton {
-                text: "Folder";
-                clicked => {
-                    root.folder();
-                }
-            }
-        }
-    }
-}
-
 // A search result on the Browse page.
 export component BrowseCard inherits Rectangle {
     in property <BrowseRow> info;
@@ -251,6 +134,8 @@ export component BrowseCard inherits Rectangle {
 
     height: 88px;
     border-radius: Theme.radius;
+    border-width: card-area.has-hover ? 2px : 0px;
+    border-color: Theme.accent-bright;
     background: card-area.has-hover ? Theme.surface-hover : Theme.surface;
 
     card-area := TouchArea {

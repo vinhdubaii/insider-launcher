@@ -83,7 +83,7 @@ export component SkinsPage inherits VerticalLayout {
 
             if root.capes.length > 0: Text {
                 text: "Capes";
-                color: Theme.accent;
+                color: Theme.accent-bright;
                 font-size: 13px;
                 font-weight: 700;
             }
@@ -120,7 +120,7 @@ export component SkinsPage inherits VerticalLayout {
                 border-radius: Theme.radius;
                 background: Theme.surface;
                 border-width: cape.equipped ? 1px : 0px;
-                border-color: Theme.accent;
+                border-color: Theme.accent-bright;
 
                 HorizontalLayout {
                     padding: 10px;
@@ -152,7 +152,7 @@ export component SkinsPage inherits VerticalLayout {
                         }
                         if cape.equipped: Text {
                             text: "Equipped";
-                            color: Theme.accent;
+                            color: Theme.accent-bright;
                             font-size: 12px;
                             font-weight: 700;
                         }
@@ -173,7 +173,7 @@ export component SkinsPage inherits VerticalLayout {
 
             if root.skins.length > 0: Text {
                 text: "Skins";
-                color: Theme.accent;
+                color: Theme.accent-bright;
                 font-size: 13px;
                 font-weight: 700;
             }
@@ -182,7 +182,7 @@ export component SkinsPage inherits VerticalLayout {
                 border-radius: Theme.radius;
                 background: Theme.surface;
                 border-width: skin.equipped ? 1px : 0px;
-                border-color: Theme.accent;
+                border-color: Theme.accent-bright;
 
                 HorizontalLayout {
                     padding: 12px;
@@ -221,7 +221,7 @@ export component SkinsPage inherits VerticalLayout {
                         }
                         if skin.equipped: Text {
                             text: "Equipped";
-                            color: Theme.accent;
+                            color: Theme.accent-bright;
                             font-size: 12px;
                             font-weight: 700;
                         }

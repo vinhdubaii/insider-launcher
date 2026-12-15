@@ -1,7 +1,7 @@
-import { ScrollView, LineEdit, TextEdit, Switch } from "std-widgets.slint";
+import { ScrollView, LineEdit, TextEdit } from "std-widgets.slint";
 import { Theme, Prefs } from "theme.slint";
 import { InstanceRow, ContentRow, LogRow, WorldRow, ShotRow } from "types.slint";
-import { PrimaryButton, GhostButton, ProgressBar } from "components.slint";
+import { PrimaryButton, GhostButton, ProgressBar, Toggle } from "components.slint";
 
 // One tab of the instance page.
 component TabChip inherits Rectangle {
@@ -13,14 +13,14 @@ component TabChip inherits Rectangle {
     min-width: 100px;
     border-radius: 15px;
     border-width: 1px;
-    border-color: root.selected ? Theme.accent : Theme.border;
+    border-color: root.selected ? Theme.accent-bright : Theme.border;
     background: root.selected ? Theme.surface-hover : transparent;
 
     Text {
         width: parent.width;
         height: parent.height;
         text: root.text;
-        color: root.selected ? Theme.accent : Theme.text;
+        color: root.selected ? Theme.accent-bright : Theme.text;
         font-size: 13px;
         horizontal-alignment: center;
         vertical-alignment: center;
@@ -297,7 +297,7 @@ export component InstancePage inherits VerticalLayout {
                         }
                         VerticalLayout {
                             alignment: center;
-                            Switch {
+                            Toggle {
                                 checked: item.enabled;
                                 enabled: !item.locked;
                                 toggled => {
