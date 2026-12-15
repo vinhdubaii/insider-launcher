@@ -1,0 +1,1715 @@
+From 87770f94b8df9d518da0aa59b949f11014374e42 Mon Sep 17 00:00:00 2001
+From: ISL <isl@example.invalid>
+Date: Tue, 15 Dec 2026 10:10:32 +0000
+Subject: [PATCH] feat(isl): capes and a skin editor
+
+---
+ apps/isl/src/controller.rs         | 482 ++++++++++++++++++++++++++++-
+ apps/isl/src/editor.rs             | 327 +++++++++++++++++++
+ apps/isl/src/main.rs               |   1 +
+ apps/isl/src/skins.rs              |  66 ++++
+ apps/isl/src/view.rs               |  30 +-
+ apps/isl/ui/app.slint              |  81 ++++-
+ apps/isl/ui/components.slint       |   5 +-
+ apps/isl/ui/skin-editor-page.slint | 278 +++++++++++++++++
+ apps/isl/ui/skins-page.slint       | 122 +++++++-
+ apps/isl/ui/types.slint            |   9 +
+ 10 files changed, 1389 insertions(+), 12 deletions(-)
+ create mode 100644 apps/isl/src/editor.rs
+ create mode 100644 apps/isl/ui/skin-editor-page.slint
+
+diff --git a/apps/isl/src/controller.rs b/apps/isl/src/controller.rs
+index a06c8ee..f5d1390 100644
+--- a/apps/isl/src/controller.rs
++++ b/apps/isl/src/controller.rs
+@@ -17,7 +17,7 @@ use slint::{ModelRc, SharedString, VecModel, Weak};
+ use theseus::install::{InstallJobSnapshot, InstallJobStatus};
+ use theseus::instance::InstallProjectWithDependenciesRequest;
+ use theseus::logs::LogType;
+-use theseus::minecraft_skins::{Skin, SkinSource};
++use theseus::minecraft_skins::{Cape, Skin, SkinSource};
+ use theseus::pack::install_from::CreatePackLocation;
+ use theseus::server_address::ServerAddress;
+ use theseus::worlds::{SingleplayerGameMode, WorldDetails};
+@@ -39,9 +39,11 @@ use uuid::Uuid;
+ 
+ use crate::markdown::{self, Block};
+ use crate::modrinth_auth::{self, AuthSeal};
++use crate::editor::{self, Canvas};
+ use crate::skins;
+ use crate::view::{
+-    self, AccountData, Bitmap, BrowseData, ContentData, DocData, InstanceData,
++    self, AccountData, Bitmap, BrowseData, CapeData, ContentData, DocData,
++    InstanceData,
+     InstancePage, LogData, ProjectData, ShotData, SkinData, SkinsPage,
+     Snapshot, VersionData, WorldData,
+ };
+@@ -166,6 +168,23 @@ struct SkinItem {
+     equipped: bool,
+ }
+ 
++/// A cape of the signed-in account.
++#[derive(Clone, Debug)]
++struct CapeItem {
++    cape: Cape,
++    id: String,
++    name: String,
++    equipped: bool,
++}
++
++/// The skin being drawn in the editor.
++struct EditorSession {
++    canvas: Canvas,
++    slim: bool,
++    /// Where the pencil was a moment ago, to join it to the next spot.
++    last: Option<(usize, usize)>,
++}
++
+ /// A skin picture the user picked, waiting for the model to be chosen.
+ #[derive(Clone, Debug)]
+ struct PendingSkin {
+@@ -202,6 +221,9 @@ struct Data {
+     skins: Vec<SkinItem>,
+     /// Finished previews by `SkinItem::key`.
+     skin_previews: HashMap<String, Arc<Bitmap>>,
++    capes: Vec<CapeItem>,
++    cape_previews: HashMap<String, Arc<Bitmap>>,
++    editor: Option<EditorSession>,
+     skins_busy: bool,
+     skins_message: String,
+     pending_skin: Option<PendingSkin>,
+@@ -383,6 +405,38 @@ impl Controller {
+             );
+         });
+ 
++        let this = self.clone();
++        window.on_cape_equip(move |id| this.cape_equip(id.to_string()));
++
++        let this = self.clone();
++        window.on_editor_new(move || this.editor_new());
++
++        let this = self.clone();
++        window.on_editor_open(move |key| this.editor_open(key.to_string()));
++
++        let this = self.clone();
++        window.on_editor_pointer(move |x, y, phase, tool, color| {
++            this.editor_pointer(x, y, phase, tool, color);
++        });
++
++        let this = self.clone();
++        window.on_editor_undo(move || this.editor_undo(false));
++
++        let this = self.clone();
++        window.on_editor_redo(move || this.editor_undo(true));
++
++        let this = self.clone();
++        window.on_editor_hex(move |text| this.editor_hex(text.as_str()));
++
++        let this = self.clone();
++        window.on_editor_slim_changed(move |slim| this.editor_slim(slim));
++
++        let this = self.clone();
++        window.on_editor_save(move || this.editor_save());
++
++        let this = self.clone();
++        window.on_editor_export(move || this.editor_export());
++
+         let this = self.clone();
+         window.on_skins_open(move || this.skins_open());
+ 
+@@ -581,6 +635,16 @@ impl Controller {
+                     .is_some_and(|account| account.provider == "Microsoft"),
+                 busy: data.skins_busy,
+                 message: data.skins_message.clone(),
++                capes: data
++                    .capes
++                    .iter()
++                    .map(|item| CapeData {
++                        id: item.id.clone(),
++                        name: item.name.clone(),
++                        equipped: item.equipped,
++                        preview: data.cape_previews.get(&item.id).cloned(),
++                    })
++                    .collect(),
+                 items: data
+                     .skins
+                     .iter()
+@@ -1858,7 +1922,9 @@ impl Controller {
+                     data.skins_busy = false;
+                 }
+                 self.render();
++                self.reload_capes().await;
+                 self.load_skin_previews().await;
++                self.load_cape_previews().await;
+             }
+             Err(error) => {
+                 tracing::warn!("Could not load the skins: {error}");
+@@ -1908,6 +1974,385 @@ impl Controller {
+         while tasks.join_next().await.is_some() {}
+     }
+ 
++    async fn reload_capes(&self) {
++        match theseus::minecraft_skins::get_available_capes().await {
++            Ok(list) => {
++                let items: Vec<CapeItem> = list
++                    .into_iter()
++                    .map(|cape| CapeItem {
++                        id: cape.id.to_string(),
++                        name: cape.name.to_string(),
++                        equipped: cape.is_equipped,
++                        cape,
++                    })
++                    .collect();
++                self.data().capes = items;
++            }
++            Err(error) => {
++                tracing::warn!("Could not load the capes: {error}");
++                self.data().capes.clear();
++            }
++        }
++        self.render();
++    }
++
++    /// Draws a preview for every cape that does not have one yet.
++    async fn load_cape_previews(&self) {
++        let targets: Vec<(String, String)> = {
++            let data = self.data();
++            data.capes
++                .iter()
++                .filter(|item| !data.cape_previews.contains_key(&item.id))
++                .map(|item| (item.id.clone(), item.cape.texture.to_string()))
++                .collect()
++        };
++
++        let mut tasks = JoinSet::new();
++        for (id, texture) in targets {
++            let this = self.clone();
++            tasks.spawn(async move {
++                let Some(bytes) = fetch_texture(&this.http, &texture).await
++                else {
++                    return;
++                };
++                let preview = tokio::task::spawn_blocking(move || {
++                    make_cape_preview(&bytes)
++                })
++                .await
++                .ok()
++                .flatten();
++                let Some(preview) = preview else {
++                    return;
++                };
++
++                this.data().cape_previews.insert(id, Arc::new(preview));
++                this.render();
++            });
++        }
++        while tasks.join_next().await.is_some() {}
++    }
++
++    /// Capes belong to the skin that is worn, so changing the cape means
++    /// putting on the same skin again with another cape.
++    fn cape_equip(&self, id: String) {
++        let cape_id = if id.is_empty() {
++            None
++        } else {
++            Uuid::parse_str(&id).ok()
++        };
++        let worn = self
++            .data()
++            .skins
++            .iter()
++            .find(|item| item.equipped)
++            .map(|item| item.skin.clone());
++        let Some(mut skin) = worn else {
++            self.set_skins_message("Equip a skin first, the cape goes with it.");
++            return;
++        };
++        skin.cape_id = cape_id;
++
++        let this = self.clone();
++        self.rt.spawn(async move {
++            this.data().skins_busy = true;
++            this.render();
++
++            match theseus::minecraft_skins::equip_skin(skin).await {
++                Ok(()) => this.data().skins_message.clear(),
++                Err(error) => {
++                    tracing::warn!("Could not change the cape: {error}");
++                    this.data().skins_message =
++                        format!("Could not change the cape: {error}");
++                }
++            }
++            this.reload_skins().await;
++        });
++    }
++
++    // ------------------------------------------------------ skin editor
++
++    /// Runs `action` with the window, when it still exists. UI thread only.
++    fn with_ui(&self, action: impl FnOnce(&AppWindow)) {
++        if let Some(ui) = self.ui.upgrade() {
++            action(&ui);
++        }
++    }
++
++    fn set_editor_message(&self, message: &str) {
++        let message = message.to_string();
++        let _ = self
++            .ui
++            .upgrade_in_event_loop(move |ui| ui.set_editor_message(message.into()));
++    }
++
++    /// Shows the canvas, the figure and the undo buttons. UI thread only.
++    fn editor_refresh(&self, ui: &AppWindow) {
++        let (rgba, slim, can_undo, can_redo) = {
++            let data = self.data();
++            let Some(session) = data.editor.as_ref() else {
++                return;
++            };
++            (
++                session.canvas.rgba().to_vec(),
++                session.slim,
++                session.canvas.can_undo(),
++                session.canvas.can_redo(),
++            )
++        };
++
++        let size = editor::SIZE as u32;
++        ui.set_editor_canvas(rgba_image(&rgba, size, size));
++        if let Some(figure) = skins::preview(&rgba, size, size, slim) {
++            ui.set_editor_preview(rgba_image(
++                &figure,
++                skins::PREVIEW_WIDTH,
++                skins::PREVIEW_HEIGHT,
++            ));
++        }
++        ui.set_editor_can_undo(can_undo);
++        ui.set_editor_can_redo(can_redo);
++    }
++
++    fn editor_new(&self) {
++        self.data().editor = Some(EditorSession {
++            canvas: Canvas::blank(),
++            slim: false,
++            last: None,
++        });
++        self.with_ui(|ui| {
++            ui.set_editor_loading(false);
++            ui.set_editor_slim(false);
++            ui.set_editor_message("".into());
++            self.editor_refresh(ui);
++        });
++    }
++
++    /// Opens an existing skin in the editor.
++    fn editor_open(&self, key: String) {
++        let skin = self
++            .data()
++            .skins
++            .iter()
++            .find(|item| item.key == key)
++            .map(|item| (item.skin.texture.to_string(), item.slim));
++        let Some((texture, slim)) = skin else {
++            return;
++        };
++
++        self.data().editor = None;
++        self.with_ui(|ui| {
++            ui.set_editor_loading(true);
++            ui.set_editor_slim(slim);
++            ui.set_editor_message("".into());
++        });
++
++        let this = self.clone();
++        self.rt.spawn(async move {
++            let canvas = match fetch_texture(&this.http, &texture).await {
++                Some(bytes) => tokio::task::spawn_blocking(move || {
++                    let picture = image::load_from_memory(&bytes).ok()?.to_rgba8();
++                    let (width, height) = picture.dimensions();
++                    Canvas::from_texture(picture.as_raw(), width, height)
++                })
++                .await
++                .ok()
++                .flatten(),
++                None => None,
++            };
++
++            let loaded = canvas.is_some();
++            this.data().editor = Some(EditorSession {
++                canvas: canvas.unwrap_or_else(Canvas::blank),
++                slim,
++                last: None,
++            });
++
++            let again = this.clone();
++            let _ = this.ui.upgrade_in_event_loop(move |ui| {
++                ui.set_editor_loading(false);
++                if !loaded {
++                    ui.set_editor_message(
++                        "Could not load that skin, starting with an empty one.".into(),
++                    );
++                }
++                again.editor_refresh(&ui);
++            });
++        });
++    }
++
++    /// One mouse event on the picture. `phase`: 0 pressed, 1 moved while
++    /// pressed, 2 released. `x` and `y` go from 0 to 1 over the picture.
++    fn editor_pointer(&self, x: f32, y: f32, phase: i32, tool: i32, color: slint::Color) {
++        const PENCIL: i32 = 0;
++        const FILL: i32 = 2;
++        const PICKER: i32 = 3;
++
++        let inside = (0.0..1.0).contains(&x) && (0.0..1.0).contains(&y);
++        let cell = |value: f32| (value * editor::SIZE as f32) as usize;
++        let paint = if tool == PENCIL {
++            [color.red(), color.green(), color.blue(), color.alpha()]
++        } else {
++            // The eraser makes pixels see-through again.
++            [0, 0, 0, 0]
++        };
++
++        let mut picked = None;
++        {
++            let mut data = self.data();
++            let Some(session) = data.editor.as_mut() else {
++                return;
++            };
++
++            match phase {
++                0 if inside => {
++                    let at = (cell(x), cell(y));
++                    match tool {
++                        PICKER => picked = Some(session.canvas.pixel(at.0, at.1)),
++                        FILL => {
++                            session.canvas.begin_stroke();
++                            session.canvas.fill(at.0, at.1, [color.red(), color.green(), color.blue(), color.alpha()]);
++                        }
++                        _ => {
++                            session.canvas.begin_stroke();
++                            session.canvas.set(at.0, at.1, paint);
++                            session.last = Some(at);
++                        }
++                    }
++                }
++                1 if inside => {
++                    let at = (cell(x), cell(y));
++                    match tool {
++                        PICKER => picked = Some(session.canvas.pixel(at.0, at.1)),
++                        FILL => {}
++                        _ => {
++                            let from = session.last.unwrap_or(at);
++                            session.canvas.line(from, at, paint);
++                            session.last = Some(at);
++                        }
++                    }
++                }
++                // Left the picture or let go of the button.
++                _ => session.last = None,
++            }
++        }
++
++        self.with_ui(|ui| {
++            if let Some([red, green, blue, alpha]) = picked {
++                ui.set_editor_color(slint::Color::from_argb_u8(alpha, red, green, blue));
++            }
++            self.editor_refresh(ui);
++        });
++    }
++
++    fn editor_undo(&self, redo: bool) {
++        {
++            let mut data = self.data();
++            let Some(session) = data.editor.as_mut() else {
++                return;
++            };
++            if redo {
++                session.canvas.redo();
++            } else {
++                session.canvas.undo();
++            }
++        }
++        self.with_ui(|ui| self.editor_refresh(ui));
++    }
++
++    fn editor_hex(&self, text: &str) {
++        match editor::parse_hex(text) {
++            Some([red, green, blue, _]) => self.with_ui(|ui| {
++                ui.set_editor_color(slint::Color::from_rgb_u8(red, green, blue));
++                ui.set_editor_message("".into());
++            }),
++            None => self.with_ui(|ui| {
++                ui.set_editor_message("Use a colour like #ff8000.".into());
++            }),
++        }
++    }
++
++    fn editor_slim(&self, slim: bool) {
++        if let Some(session) = self.data().editor.as_mut() {
++            session.slim = slim;
++        }
++        self.with_ui(|ui| self.editor_refresh(ui));
++    }
++
++    /// The picture and model of the skin in the editor, as a PNG.
++    fn editor_png(&self) -> Option<(Vec<u8>, bool)> {
++        let data = self.data();
++        let session = data.editor.as_ref()?;
++        Some((encode_png(session.canvas.rgba())?, session.slim))
++    }
++
++    fn editor_save(&self) {
++        let Some((png, slim)) = self.editor_png() else {
++            return;
++        };
++
++        self.with_ui(|ui| {
++            ui.set_editor_busy(true);
++            ui.set_editor_message("".into());
++        });
++        let this = self.clone();
++        self.rt.spawn(async move {
++            let variant = if slim {
++                MinecraftSkinVariant::Slim
++            } else {
++                MinecraftSkinVariant::Classic
++            };
++            let result = theseus::minecraft_skins::add_and_equip_custom_skin(
++                bytes::Bytes::from(png),
++                variant,
++                None,
++            )
++            .await;
++
++            match result {
++                Ok(_) => {
++                    let _ = this.ui.upgrade_in_event_loop(|ui| {
++                        ui.set_editor_busy(false);
++                        ui.set_page(7);
++                    });
++                    this.reload_skins().await;
++                }
++                Err(error) => {
++                    tracing::warn!("Could not save the skin: {error}");
++                    let message = format!("Could not save the skin: {error}");
++                    let _ = this.ui.upgrade_in_event_loop(move |ui| {
++                        ui.set_editor_busy(false);
++                        ui.set_editor_message(message.into());
++                    });
++                }
++            }
++        });
++    }
++
++    fn editor_export(&self) {
++        let Some((png, _)) = self.editor_png() else {
++            return;
++        };
++
++        let this = self.clone();
++        self.rt.spawn(async move {
++            let picked = rfd::AsyncFileDialog::new()
++                .set_title("Export the skin")
++                .set_file_name("skin.png")
++                .add_filter("Skin picture", &["png"])
++                .save_file()
++                .await;
++            let Some(file) = picked else {
++                return;
++            };
++
++            let path = file.path().with_extension("png");
++            match std::fs::write(&path, png) {
++                Ok(()) => this.set_editor_message(&format!("Saved {}", path.display())),
++                Err(error) => this.set_editor_message(&format!("Could not save it: {error}")),
++            }
++        });
++    }
++
+     fn skin_by_key(&self, key: &str) -> Option<Skin> {
+         self.data()
+             .skins
+@@ -2964,3 +3409,36 @@ async fn fetch_texture(http: &reqwest::Client, address: &str) -> Option<Vec<u8>>
+         _ => None,
+     }
+ }
++
++/// A Slint picture from raw RGBA bytes.
++fn rgba_image(rgba: &[u8], width: u32, height: u32) -> slint::Image {
++    slint::Image::from_rgba8(
++        slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
++            rgba, width, height,
++        ),
++    )
++}
++
++/// Draws the back of a cape picture.
++fn make_cape_preview(bytes: &[u8]) -> Option<Bitmap> {
++    let picture = image::load_from_memory(bytes).ok()?.to_rgba8();
++    let (width, height) = picture.dimensions();
++    let rgba = skins::cape_preview(picture.as_raw(), width, height)?;
++    Some(Bitmap {
++        width: skins::CAPE_PREVIEW_WIDTH,
++        height: skins::CAPE_PREVIEW_HEIGHT,
++        rgba,
++    })
++}
++
++/// A 64x64 skin picture as PNG bytes.
++fn encode_png(rgba: &[u8]) -> Option<Vec<u8>> {
++    let size = editor::SIZE as u32;
++    let picture = image::RgbaImage::from_raw(size, size, rgba.to_vec())?;
++
++    let mut bytes = Vec::new();
++    picture
++        .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
++        .ok()?;
++    Some(bytes)
++}
+diff --git a/apps/isl/src/editor.rs b/apps/isl/src/editor.rs
+new file mode 100644
+index 0000000..295cfda
+--- /dev/null
++++ b/apps/isl/src/editor.rs
+@@ -0,0 +1,327 @@
++//! The drawing board of the skin editor.
++//!
++//! A skin is a 64x64 picture. `Canvas` holds its pixels and the tools that
++//! change them, with undo and redo. Nothing here knows about windows, so it
++//! can be tested on its own.
++
++/// Width and height of a skin picture.
++pub const SIZE: usize = 64;
++/// How many steps can be undone.
++const MAX_HISTORY: usize = 50;
++
++const BYTES: usize = SIZE * SIZE * 4;
++
++pub type Color = [u8; 4];
++
++pub struct Canvas {
++    rgba: Vec<u8>,
++    undo: Vec<Vec<u8>>,
++    redo: Vec<Vec<u8>>,
++}
++
++impl Canvas {
++    /// An empty, fully transparent skin.
++    pub fn blank() -> Self {
++        Self {
++            rgba: vec![0; BYTES],
++            undo: Vec::new(),
++            redo: Vec::new(),
++        }
++    }
++
++    /// Starts from an existing skin picture. Old 64x32 skins are turned into
++    /// the 64x64 layout, which has room for the left arm and leg.
++    pub fn from_texture(rgba: &[u8], width: u32, height: u32) -> Option<Self> {
++        let (width, height) = (width as usize, height as usize);
++        if width != SIZE
++            || !(height == 32 || height == SIZE)
++            || rgba.len() != width * height * 4
++        {
++            return None;
++        }
++
++        let mut canvas = Self::blank();
++        canvas.rgba[..rgba.len()].copy_from_slice(rgba);
++        if height == 32 {
++            canvas.convert_old_layout();
++        }
++        Some(canvas)
++    }
++
++    pub fn rgba(&self) -> &[u8] {
++        &self.rgba
++    }
++
++    pub fn pixel(&self, x: usize, y: usize) -> Color {
++        let at = (y * SIZE + x) * 4;
++        [self.rgba[at], self.rgba[at + 1], self.rgba[at + 2], self.rgba[at + 3]]
++    }
++
++    /// Call before a stroke or a fill, so it can be undone as one step.
++    pub fn begin_stroke(&mut self) {
++        self.undo.push(self.rgba.clone());
++        if self.undo.len() > MAX_HISTORY {
++            self.undo.remove(0);
++        }
++        self.redo.clear();
++    }
++
++    pub fn can_undo(&self) -> bool {
++        !self.undo.is_empty()
++    }
++
++    pub fn can_redo(&self) -> bool {
++        !self.redo.is_empty()
++    }
++
++    pub fn undo(&mut self) -> bool {
++        let Some(previous) = self.undo.pop() else {
++            return false;
++        };
++        self.redo.push(std::mem::replace(&mut self.rgba, previous));
++        true
++    }
++
++    pub fn redo(&mut self) -> bool {
++        let Some(next) = self.redo.pop() else {
++            return false;
++        };
++        self.undo.push(std::mem::replace(&mut self.rgba, next));
++        true
++    }
++
++    /// Paints one pixel. Anything outside the picture is ignored.
++    pub fn set(&mut self, x: usize, y: usize, color: Color) {
++        if x < SIZE && y < SIZE {
++            let at = (y * SIZE + x) * 4;
++            self.rgba[at..at + 4].copy_from_slice(&color);
++        }
++    }
++
++    /// Paints a straight line, so fast mouse moves leave no gaps.
++    pub fn line(&mut self, from: (usize, usize), to: (usize, usize), color: Color) {
++        let (mut x, mut y) = (from.0 as i32, from.1 as i32);
++        let (end_x, end_y) = (to.0 as i32, to.1 as i32);
++        let (dx, dy) = ((end_x - x).abs(), -(end_y - y).abs());
++        let (step_x, step_y) = (if x < end_x { 1 } else { -1 }, if y < end_y { 1 } else { -1 });
++        let mut error = dx + dy;
++
++        loop {
++            self.set(x as usize, y as usize, color);
++            if x == end_x && y == end_y {
++                break;
++            }
++            let doubled = 2 * error;
++            if doubled >= dy {
++                error += dy;
++                x += step_x;
++            }
++            if doubled <= dx {
++                error += dx;
++                y += step_y;
++            }
++        }
++    }
++
++    /// Fills the area of one colour that touches the pixel.
++    pub fn fill(&mut self, x: usize, y: usize, color: Color) {
++        if x >= SIZE || y >= SIZE {
++            return;
++        }
++        let target = self.pixel(x, y);
++        if target == color {
++            return;
++        }
++
++        let mut open = vec![(x, y)];
++        while let Some((x, y)) = open.pop() {
++            if self.pixel(x, y) != target {
++                continue;
++            }
++            self.set(x, y, color);
++
++            if x > 0 {
++                open.push((x - 1, y));
++            }
++            if x + 1 < SIZE {
++                open.push((x + 1, y));
++            }
++            if y > 0 {
++                open.push((x, y - 1));
++            }
++            if y + 1 < SIZE {
++                open.push((x, y + 1));
++            }
++        }
++    }
++
++    /// Fills the lower half of an old skin the way Minecraft does: the left
++    /// arm and leg are the right ones turned around.
++    fn convert_old_layout(&mut self) {
++        // (x, y, offset x, offset y, width, height) of each piece, every
++        // piece is mirrored left to right.
++        const PIECES: [(usize, usize, i32, i32, usize, usize); 12] = [
++            (4, 16, 16, 32, 4, 4),
++            (8, 16, 16, 32, 4, 4),
++            (0, 20, 24, 32, 4, 12),
++            (4, 20, 16, 32, 4, 12),
++            (8, 20, 8, 32, 4, 12),
++            (12, 20, 16, 32, 4, 12),
++            (44, 16, -8, 32, 4, 4),
++            (48, 16, -8, 32, 4, 4),
++            (40, 20, 0, 32, 4, 12),
++            (44, 20, -8, 32, 4, 12),
++            (48, 20, -16, 32, 4, 12),
++            (52, 20, -8, 32, 4, 12),
++        ];
++
++        for (x, y, offset_x, offset_y, width, height) in PIECES {
++            for row in 0..height {
++                for column in 0..width {
++                    let color = self.pixel(x + column, y + row);
++                    let to_x = (x + width - 1 - column) as i32 + offset_x;
++                    let to_y = (y + row) as i32 + offset_y;
++                    self.set(to_x as usize, to_y as usize, color);
++                }
++            }
++        }
++    }
++}
++
++/// Reads `#rrggbb` or `rrggbb` as an opaque colour.
++pub fn parse_hex(text: &str) -> Option<Color> {
++    let digits = text.trim().trim_start_matches('#');
++    if digits.len() != 6 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
++        return None;
++    }
++
++    let channel = |at: usize| u8::from_str_radix(&digits[at..at + 2], 16).ok();
++    Some([channel(0)?, channel(2)?, channel(4)?, 255])
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const RED: Color = [255, 0, 0, 255];
++    const BLUE: Color = [0, 0, 255, 255];
++
++    #[test]
++    fn painting_and_undoing() {
++        let mut canvas = Canvas::blank();
++        assert!(!canvas.can_undo());
++
++        canvas.begin_stroke();
++        canvas.set(3, 4, RED);
++        assert_eq!(canvas.pixel(3, 4), RED);
++
++        assert!(canvas.undo());
++        assert_eq!(canvas.pixel(3, 4), [0; 4]);
++        assert!(canvas.can_redo());
++
++        assert!(canvas.redo());
++        assert_eq!(canvas.pixel(3, 4), RED);
++
++        // A new stroke makes the redo steps obsolete.
++        assert!(canvas.undo());
++        canvas.begin_stroke();
++        assert!(!canvas.can_redo());
++    }
++
++    #[test]
++    fn painting_outside_the_picture_is_ignored() {
++        let mut canvas = Canvas::blank();
++        canvas.set(64, 0, RED);
++        canvas.set(0, 99, RED);
++        canvas.fill(70, 70, RED);
++        assert!(canvas.rgba().iter().all(|byte| *byte == 0));
++    }
++
++    #[test]
++    fn lines_have_no_gaps() {
++        let mut canvas = Canvas::blank();
++        canvas.line((0, 0), (10, 4), RED);
++
++        // Every column between the ends has a painted pixel.
++        for x in 0..=10 {
++            assert!((0..=4).any(|y| canvas.pixel(x, y) == RED), "gap at {x}");
++        }
++        assert_eq!(canvas.pixel(0, 0), RED);
++        assert_eq!(canvas.pixel(10, 4), RED);
++
++        // And it works backwards, and for a single point.
++        canvas.line((20, 20), (15, 20), BLUE);
++        assert!((15..=20).all(|x| canvas.pixel(x, 20) == BLUE));
++        canvas.line((30, 30), (30, 30), BLUE);
++        assert_eq!(canvas.pixel(30, 30), BLUE);
++    }
++
++    #[test]
++    fn fill_stays_inside_its_area() {
++        let mut canvas = Canvas::blank();
++        // A closed box of blue with an empty inside.
++        for i in 10..=20 {
++            canvas.set(i, 10, BLUE);
++            canvas.set(i, 20, BLUE);
++            canvas.set(10, i, BLUE);
++            canvas.set(20, i, BLUE);
++        }
++
++        canvas.fill(15, 15, RED);
++        assert_eq!(canvas.pixel(15, 15), RED);
++        assert_eq!(canvas.pixel(11, 19), RED);
++        assert_eq!(canvas.pixel(10, 10), BLUE);
++        assert_eq!(canvas.pixel(5, 5), [0; 4]);
++
++        // Filling with the colour that is already there changes nothing.
++        let before = canvas.rgba().to_vec();
++        canvas.fill(15, 15, RED);
++        assert_eq!(canvas.rgba(), before.as_slice());
++    }
++
++    #[test]
++    fn old_skins_get_their_left_leg_and_arm() {
++        // The right leg's front face: four columns of different colours.
++        let mut old = vec![0u8; 64 * 32 * 4];
++        for row in 0..12 {
++            for column in 0..4 {
++                let at = ((20 + row) * 64 + 4 + column) * 4;
++                old[at..at + 4].copy_from_slice(&[10 * (column as u8 + 1), 0, 0, 255]);
++            }
++        }
++        // The right arm's front face.
++        for row in 0..12 {
++            for column in 0..4 {
++                let at = ((20 + row) * 64 + 44 + column) * 4;
++                old[at..at + 4].copy_from_slice(&[0, 10 * (column as u8 + 1), 0, 255]);
++            }
++        }
++
++        let canvas = Canvas::from_texture(&old, 64, 32).unwrap();
++        // The left leg's front face is at (20, 52), mirrored.
++        assert_eq!(canvas.pixel(20, 52), [40, 0, 0, 255]);
++        assert_eq!(canvas.pixel(23, 63), [10, 0, 0, 255]);
++        // The left arm's front face is at (36, 52), mirrored.
++        assert_eq!(canvas.pixel(36, 52), [0, 40, 0, 255]);
++        assert_eq!(canvas.pixel(39, 63), [0, 10, 0, 255]);
++        // The upper half stays where it was.
++        assert_eq!(canvas.pixel(4, 20), [10, 0, 0, 255]);
++    }
++
++    #[test]
++    fn only_skin_sized_pictures_are_accepted() {
++        assert!(Canvas::from_texture(&vec![0; 64 * 64 * 4], 64, 64).is_some());
++        assert!(Canvas::from_texture(&vec![0; 64 * 32 * 4], 64, 32).is_some());
++        assert!(Canvas::from_texture(&vec![0; 32 * 32 * 4], 32, 32).is_none());
++        assert!(Canvas::from_texture(&[0; 10], 64, 64).is_none());
++    }
++
++    #[test]
++    fn hex_colours() {
++        assert_eq!(parse_hex("#ff8000"), Some([255, 128, 0, 255]));
++        assert_eq!(parse_hex(" 00FF7f "), Some([0, 255, 127, 255]));
++        assert_eq!(parse_hex("#fff"), None);
++        assert_eq!(parse_hex("zzzzzz"), None);
++        assert_eq!(parse_hex(""), None);
++    }
++}
+diff --git a/apps/isl/src/main.rs b/apps/isl/src/main.rs
+index eeb51fd..d72aecb 100644
+--- a/apps/isl/src/main.rs
++++ b/apps/isl/src/main.rs
+@@ -6,6 +6,7 @@
+ #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
+ 
+ mod controller;
++mod editor;
+ mod format;
+ mod login;
+ mod markdown;
+diff --git a/apps/isl/src/skins.rs b/apps/isl/src/skins.rs
+index d0ea591..5fa06bd 100644
+--- a/apps/isl/src/skins.rs
++++ b/apps/isl/src/skins.rs
+@@ -163,6 +163,42 @@ fn blend(bottom: [u8; 4], top: [u8; 4]) -> [u8; 4] {
+     ]
+ }
+ 
++/// Size of the cape preview: the back of a cape is 10x16 skin pixels.
++pub const CAPE_PREVIEW_WIDTH: u32 = 10 * SCALE;
++pub const CAPE_PREVIEW_HEIGHT: u32 = 16 * SCALE;
++
++/// Cuts the outside of a cape (the side seen from behind) out of its texture
++/// and makes it `SCALE` times bigger. Capes are 64x32, or a multiple of that
++/// for high resolution capes. `None` when the picture is not a cape.
++pub fn cape_preview(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
++    let (width, height) = (width as usize, height as usize);
++    if width == 0
++        || width % 64 != 0
++        || height != width / 2
++        || rgba.len() != width * height * 4
++    {
++        return None;
++    }
++
++    let unit = width / 64;
++    let scale = SCALE as usize;
++    let mut bytes =
++        vec![0u8; (CAPE_PREVIEW_WIDTH * CAPE_PREVIEW_HEIGHT * 4) as usize];
++
++    for y in 0..16 * scale {
++        for x in 0..10 * scale {
++            // The cape starts one cape pixel in from the corner. Taking the
++            // middle of a cape pixel keeps high resolution capes crisp.
++            let source_x = (1 + x / scale) * unit + unit / 2;
++            let source_y = (1 + y / scale) * unit + unit / 2;
++            let at = (source_y * width + source_x) * 4;
++            let to = (y * CAPE_PREVIEW_WIDTH as usize + x) * 4;
++            bytes[to..to + 4].copy_from_slice(&rgba[at..at + 4]);
++        }
++    }
++    Some(bytes)
++}
++
+ /// Reads the bytes of a `data:...;base64,...` address.
+ pub fn decode_data_url(address: &str) -> Option<Vec<u8>> {
+     let rest = address.strip_prefix("data:")?;
+@@ -281,6 +317,36 @@ mod tests {
+         assert_eq!(blend([10, 20, 30, 255], [200, 100, 50, 255]), [200, 100, 50, 255]);
+     }
+ 
++    #[test]
++    fn the_back_of_a_cape_is_cut_out() {
++        // Red where the back of a cape is, blue elsewhere.
++        let rgba = skin(32, |x, y| {
++            if (1..11).contains(&x) && (1..17).contains(&y) {
++                [255, 0, 0, 255]
++            } else {
++                [0, 0, 255, 255]
++            }
++        });
++        let preview = cape_preview(&rgba, 64, 32).unwrap();
++
++        assert_eq!(
++            preview.len(),
++            (CAPE_PREVIEW_WIDTH * CAPE_PREVIEW_HEIGHT * 4) as usize
++        );
++        // Every pixel of the preview is red.
++        assert!(preview.chunks(4).all(|pixel| pixel == [255, 0, 0, 255]));
++    }
++
++    #[test]
++    fn high_resolution_capes_and_other_pictures() {
++        // A 128x64 cape is twice as big.
++        let rgba = vec![9u8; 128 * 64 * 4];
++        assert!(cape_preview(&rgba, 128, 64).is_some());
++        assert!(cape_preview(&rgba, 128, 32).is_none());
++        assert!(cape_preview(&[0; 16], 2, 2).is_none());
++        assert!(cape_preview(&[], 0, 0).is_none());
++    }
++
+     #[test]
+     fn data_urls_are_decoded() {
+         assert_eq!(decode_data_url("data:image/png;base64,aGk="), Some(b"hi".to_vec()));
+diff --git a/apps/isl/src/view.rs b/apps/isl/src/view.rs
+index b7c1356..0610903 100644
+--- a/apps/isl/src/view.rs
++++ b/apps/isl/src/view.rs
+@@ -15,7 +15,7 @@ use slint::{
+ 
+ use crate::{
+     AccountRow, AppWindow, BrowseRow, ContentRow, DocBlock, InstanceRow, LogRow,
+-    ProjectInfo, ShotRow, SkinRow, VersionRow, WorldRow, format,
++    CapeRow, ProjectInfo, ShotRow, SkinRow, VersionRow, WorldRow, format,
+ };
+ 
+ /// An instance row that can travel between threads.
+@@ -123,7 +123,7 @@ pub struct Bitmap {
+ }
+ 
+ impl Bitmap {
+-    fn to_image(&self) -> Image {
++    pub fn to_image(&self) -> Image {
+         Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+             &self.rgba,
+             self.width,
+@@ -152,9 +152,19 @@ pub struct SkinData {
+     pub preview: Option<Arc<Bitmap>>,
+ }
+ 
++/// A cape of the signed-in account.
++#[derive(Clone, Debug)]
++pub struct CapeData {
++    pub id: String,
++    pub name: String,
++    pub equipped: bool,
++    pub preview: Option<Arc<Bitmap>>,
++}
++
+ /// The skins page.
+ #[derive(Debug, Default)]
+ pub struct SkinsPage {
++    pub capes: Vec<CapeData>,
+     pub supported: bool,
+     pub busy: bool,
+     pub message: String,
+@@ -385,6 +395,22 @@ fn apply_skins(ui: &AppWindow, page: SkinsPage) {
+         })
+         .collect();
+     ui.set_skins(ModelRc::new(VecModel::from(skins)));
++
++    let capes: Vec<CapeRow> = page
++        .capes
++        .into_iter()
++        .map(|cape| {
++            let preview = cape.preview.as_deref().map(Bitmap::to_image);
++            CapeRow {
++                id: cape.id.into(),
++                name: cape.name.into(),
++                equipped: cape.equipped,
++                has_preview: preview.is_some(),
++                preview: preview.unwrap_or_default(),
++            }
++        })
++        .collect();
++    ui.set_capes(ModelRc::new(VecModel::from(capes)));
+     ui.set_skins_supported(page.supported);
+     ui.set_skins_busy(page.busy);
+     ui.set_skins_message(page.message.into());
+diff --git a/apps/isl/ui/app.slint b/apps/isl/ui/app.slint
+index da07d07..39c22e2 100644
+--- a/apps/isl/ui/app.slint
++++ b/apps/isl/ui/app.slint
+@@ -1,5 +1,5 @@
+ import { Theme } from "theme.slint";
+-import { InstanceRow, AccountRow, BrowseRow, DocBlock, ProjectInfo, VersionRow, ContentRow, LogRow, WorldRow, SkinRow, ShotRow } from "types.slint";
++import { InstanceRow, AccountRow, BrowseRow, DocBlock, ProjectInfo, VersionRow, ContentRow, LogRow, WorldRow, SkinRow, ShotRow, CapeRow } from "types.slint";
+ import { NavItem } from "components.slint";
+ import { HomePage, LibraryPage, BrowsePage, AccountsPage } from "pages.slint";
+ import { LoginDialog } from "login-dialog.slint";
+@@ -10,9 +10,10 @@ import { InstancePage } from "instance-page.slint";
+ import { SettingsPage } from "settings-page.slint";
+ import { SkinsPage } from "skins-page.slint";
+ import { AddSkinDialog } from "add-skin-dialog.slint";
++import { SkinEditorPage } from "skin-editor-page.slint";
+ import { ElyLoginDialog } from "ely-login-dialog.slint";
+ 
+-export { InstanceRow, AccountRow, BrowseRow, DocBlock, ProjectInfo, VersionRow, ContentRow, LogRow, WorldRow, SkinRow, ShotRow }
++export { InstanceRow, AccountRow, BrowseRow, DocBlock, ProjectInfo, VersionRow, ContentRow, LogRow, WorldRow, SkinRow, ShotRow, CapeRow }
+ 
+ export component AppWindow inherits Window {
+     title: "ISL - Insider Minecraft Launcher";
+@@ -23,7 +24,7 @@ export component AppWindow inherits Window {
+     background: Theme.bg;
+ 
+     // 0 = Home, 1 = Library, 2 = Browse, 3 = Accounts, 4 = Project, 5 = Instance,
+-    // 6 = Settings, 7 = Skins.
++    // 6 = Settings, 7 = Skins, 8 = Skin editor.
+     in-out property <int> page: 0;
+ 
+     in property <[InstanceRow]> instances;
+@@ -72,6 +73,7 @@ export component AppWindow inherits Window {
+ 
+     // Skins page and the "Add skin" dialog.
+     in property <[SkinRow]> skins;
++    in property <[CapeRow]> capes;
+     in property <bool> skins-busy: false;
+     in property <bool> skins-supported: false;
+     in property <string> skins-message: "";
+@@ -86,6 +88,28 @@ export component AppWindow inherits Window {
+     callback skin-add-cancel();
+     callback skin-equip(string);
+     callback skin-remove(string);
++    callback cape-equip(string);
++
++    // Skin editor.
++    in property <image> editor-canvas;
++    in property <image> editor-preview;
++    in property <bool> editor-loading: false;
++    in property <bool> editor-busy: false;
++    in property <bool> editor-can-undo: false;
++    in property <bool> editor-can-redo: false;
++    in property <string> editor-message: "";
++    in-out property <color> editor-color: #d93a3a;
++    in-out property <int> editor-tool: 0;
++    in-out property <bool> editor-slim: false;
++    callback editor-new();
++    callback editor-open(string);
++    callback editor-pointer(float, float, int, int, color);
++    callback editor-undo();
++    callback editor-redo();
++    callback editor-hex(string);
++    callback editor-slim-changed(bool);
++    callback editor-save();
++    callback editor-export();
+ 
+     // Settings page.
+     in-out property <string> settings-memory: "";
+@@ -208,7 +232,7 @@ export component AppWindow inherits Window {
+                 }
+                 NavItem {
+                     text: "Skins";
+-                    selected: root.page == 7;
++                    selected: root.page == 7 || root.page == 8;
+                     clicked => {
+                         root.page = 7;
+                         root.skins-open();
+@@ -287,14 +311,63 @@ export component AppWindow inherits Window {
+                         root.open-folder(id);
+                     }
+                 }
++                if root.page == 8: SkinEditorPage {
++                    canvas: root.editor-canvas;
++                    preview: root.editor-preview;
++                    loading: root.editor-loading;
++                    busy: root.editor-busy;
++                    can-undo: root.editor-can-undo;
++                    can-redo: root.editor-can-redo;
++                    message: root.editor-message;
++                    color <=> root.editor-color;
++                    tool <=> root.editor-tool;
++                    slim <=> root.editor-slim;
++                    pointer(x, y, phase) => {
++                        root.editor-pointer(x, y, phase, root.editor-tool, root.editor-color);
++                    }
++                    undo => {
++                        root.editor-undo();
++                    }
++                    redo => {
++                        root.editor-redo();
++                    }
++                    apply-hex(text) => {
++                        root.editor-hex(text);
++                    }
++                    slim-changed(slim) => {
++                        root.editor-slim-changed(slim);
++                    }
++                    save => {
++                        root.editor-save();
++                    }
++                    export-png => {
++                        root.editor-export();
++                    }
++                    close => {
++                        root.page = 7;
++                        root.skins-open();
++                    }
++                }
+                 if root.page == 7: SkinsPage {
+                     skins: root.skins;
++                    capes: root.capes;
+                     busy: root.skins-busy;
+                     supported: root.skins-supported;
+                     message: root.skins-message;
+                     add-skin => {
+                         root.skin-add();
+                     }
++                    new-skin => {
++                        root.page = 8;
++                        root.editor-new();
++                    }
++                    edit(key) => {
++                        root.page = 8;
++                        root.editor-open(key);
++                    }
++                    equip-cape(id) => {
++                        root.cape-equip(id);
++                    }
+                     equip(key) => {
+                         root.skin-equip(key);
+                     }
+diff --git a/apps/isl/ui/components.slint b/apps/isl/ui/components.slint
+index f8b7180..053befb 100644
+--- a/apps/isl/ui/components.slint
++++ b/apps/isl/ui/components.slint
+@@ -39,6 +39,7 @@ export component PrimaryButton inherits Rectangle {
+ // Outlined button for secondary actions.
+ export component GhostButton inherits Rectangle {
+     in property <string> text;
++    in property <bool> enabled: true;
+     callback clicked();
+ 
+     height: 34px;
+@@ -46,7 +47,8 @@ export component GhostButton inherits Rectangle {
+     border-radius: 8px;
+     border-width: 1px;
+     border-color: Theme.border;
+-    background: area.has-hover ? Theme.surface-hover : transparent;
++    opacity: root.enabled ? 1.0 : 0.5;
++    background: root.enabled && area.has-hover ? Theme.surface-hover : transparent;
+ 
+     Text {
+         width: parent.width;
+@@ -59,6 +61,7 @@ export component GhostButton inherits Rectangle {
+     }
+ 
+     area := TouchArea {
++        enabled: root.enabled;
+         mouse-cursor: pointer;
+         clicked => {
+             root.clicked();
+diff --git a/apps/isl/ui/skin-editor-page.slint b/apps/isl/ui/skin-editor-page.slint
+new file mode 100644
+index 0000000..2e35efe
+--- /dev/null
++++ b/apps/isl/ui/skin-editor-page.slint
+@@ -0,0 +1,278 @@
++import { LineEdit, Switch } from "std-widgets.slint";
++import { Theme } from "theme.slint";
++import { PrimaryButton, GhostButton } from "components.slint";
++
++// Draws a skin pixel by pixel.
++export component SkinEditorPage inherits VerticalLayout {
++    in property <image> canvas;
++    in property <image> preview;
++    in property <bool> loading;
++    in property <bool> busy;
++    in property <bool> can-undo;
++    in property <bool> can-redo;
++    in property <string> message;
++    in-out property <color> color: #d93a3a;
++    // 0 = pencil, 1 = eraser, 2 = fill, 3 = colour picker.
++    in-out property <int> tool: 0;
++    in-out property <bool> slim: false;
++    // x and y go from 0 to 1 over the picture. phase: 0 = pressed, 1 = moved
++    // while pressed, 2 = released.
++    callback pointer(float, float, int);
++    callback undo();
++    callback redo();
++    callback apply-hex(string);
++    callback slim-changed(bool);
++    callback save();
++    callback export-png();
++    callback close();
++
++    padding: 28px;
++    spacing: 14px;
++
++    HorizontalLayout {
++        spacing: 12px;
++
++        VerticalLayout {
++            spacing: 4px;
++            Text {
++                text: "Skin editor";
++                color: Theme.text;
++                font-size: 24px;
++                font-weight: 800;
++            }
++            Text {
++                text: "Paint on the skin picture. The outlines mark the front of each body part.";
++                color: Theme.text-dim;
++                font-size: 12px;
++            }
++        }
++        VerticalLayout {
++            alignment: start;
++            GhostButton {
++                text: "Close";
++                clicked => {
++                    root.close();
++                }
++            }
++        }
++    }
++
++    if root.loading: Text {
++        text: "Loading the skin...";
++        color: Theme.text-dim;
++        font-size: 13px;
++    }
++
++    HorizontalLayout {
++        spacing: 18px;
++        alignment: start;
++
++        // The skin picture.
++        VerticalLayout {
++            alignment: start;
++
++            Rectangle {
++                width: 320px;
++                height: 320px;
++                background: #2a2d33;
++                clip: true;
++
++                Image {
++                    width: 320px;
++                    height: 320px;
++                    source: root.canvas;
++                    image-rendering: pixelated;
++                }
++
++                // Front of head, body, arms and legs.
++                for guide in [[8, 8, 8, 8], [20, 20, 8, 12], [44, 20, 4, 12], [36, 52, 4, 12], [4, 20, 4, 12], [20, 52, 4, 12]]: Rectangle {
++                    x: guide[0] * 5px;
++                    y: guide[1] * 5px;
++                    width: guide[2] * 5px;
++                    height: guide[3] * 5px;
++                    border-width: 1px;
++                    border-color: #ffffff55;
++                }
++
++                area := TouchArea {
++                    mouse-cursor: crosshair;
++                    enabled: !root.loading;
++
++                    pointer-event(event) => {
++                        if (event.button == PointerEventButton.left) {
++                            if (event.kind == PointerEventKind.down) {
++                                root.pointer(self.pressed-x / self.width, self.pressed-y / self.height, 0);
++                            } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
++                                root.pointer(0, 0, 2);
++                            }
++                        }
++                    }
++                    moved => {
++                        if (self.pressed) {
++                            root.pointer(self.mouse-x / self.width, self.mouse-y / self.height, 1);
++                        }
++                    }
++                }
++            }
++        }
++
++        // Tools.
++        VerticalLayout {
++            width: 250px;
++            spacing: 12px;
++            alignment: start;
++
++            HorizontalLayout {
++                spacing: 6px;
++
++                for label[index] in ["Pencil", "Eraser", "Fill", "Picker"]: Rectangle {
++                    height: 30px;
++                    border-radius: 15px;
++                    border-width: 1px;
++                    border-color: root.tool == index ? Theme.accent : Theme.border;
++                    background: root.tool == index ? Theme.surface-hover : transparent;
++
++                    Text {
++                        width: parent.width;
++                        height: parent.height;
++                        text: label;
++                        color: root.tool == index ? Theme.accent : Theme.text;
++                        font-size: 12px;
++                        horizontal-alignment: center;
++                        vertical-alignment: center;
++                    }
++                    TouchArea {
++                        mouse-cursor: MouseCursor.pointer;
++                        clicked => {
++                            root.tool = index;
++                        }
++                    }
++                }
++            }
++
++            // Colour.
++            HorizontalLayout {
++                spacing: 8px;
++
++                Rectangle {
++                    width: 34px;
++                    height: 34px;
++                    border-radius: 6px;
++                    border-width: 1px;
++                    border-color: Theme.border;
++                    background: root.color;
++                }
++                hex := LineEdit {
++                    placeholder-text: "#rrggbb";
++                    accepted(text) => {
++                        root.apply-hex(text);
++                    }
++                }
++                GhostButton {
++                    text: "Use";
++                    min-width: 50px;
++                    clicked => {
++                        root.apply-hex(hex.text);
++                    }
++                }
++            }
++            for row in [0, 1]: HorizontalLayout {
++                spacing: 4px;
++
++                for swatch in row == 0
++                    ? [#000000, #ffffff, #7f7f7f, #c3c3c3, #880015, #ed1c24, #ff7f27, #fff200]
++                    : [#22b14c, #00a2e8, #3f48cc, #a349a4, #b97a57, #ffaec9, #ffc90e, #b5e61d]: Rectangle {
++                    height: 26px;
++                    border-radius: 4px;
++                    background: swatch;
++                    border-width: 1px;
++                    border-color: Theme.border;
++
++                    TouchArea {
++                        mouse-cursor: MouseCursor.pointer;
++                        clicked => {
++                            root.color = swatch;
++                        }
++                    }
++                }
++            }
++
++            HorizontalLayout {
++                spacing: 8px;
++
++                GhostButton {
++                    text: "Undo";
++                    enabled: root.can-undo;
++                    clicked => {
++                        root.undo();
++                    }
++                }
++                GhostButton {
++                    text: "Redo";
++                    enabled: root.can-redo;
++                    clicked => {
++                        root.redo();
++                    }
++                }
++            }
++
++            HorizontalLayout {
++                spacing: 10px;
++
++                Text {
++                    text: "Slim arms";
++                    color: Theme.text;
++                    font-size: 13px;
++                    vertical-alignment: center;
++                }
++                Switch {
++                    checked <=> root.slim;
++                    toggled => {
++                        root.slim-changed(root.slim);
++                    }
++                }
++            }
++
++            // The standing figure.
++            Rectangle {
++                height: 200px;
++                background: Theme.bg;
++                border-radius: 8px;
++
++                Image {
++                    width: parent.width;
++                    height: parent.height;
++                    source: root.preview;
++                    image-fit: contain;
++                    image-rendering: pixelated;
++                }
++            }
++        }
++    }
++
++    HorizontalLayout {
++        spacing: 10px;
++        alignment: start;
++
++        PrimaryButton {
++            text: root.busy ? "Saving..." : "Save and equip";
++            enabled: !root.busy && !root.loading;
++            clicked => {
++                root.save();
++            }
++        }
++        GhostButton {
++            text: "Export PNG";
++            clicked => {
++                root.export-png();
++            }
++        }
++        if root.message != "": Text {
++            text: root.message;
++            color: Theme.text-dim;
++            font-size: 13px;
++            vertical-alignment: center;
++            wrap: word-wrap;
++        }
++    }
++}
+diff --git a/apps/isl/ui/skins-page.slint b/apps/isl/ui/skins-page.slint
+index 7c67ab8..f58fb98 100644
+--- a/apps/isl/ui/skins-page.slint
++++ b/apps/isl/ui/skins-page.slint
+@@ -1,23 +1,28 @@
+ import { ScrollView } from "std-widgets.slint";
+ import { Theme } from "theme.slint";
+-import { SkinRow } from "types.slint";
++import { SkinRow, CapeRow } from "types.slint";
+ import { PrimaryButton, GhostButton } from "components.slint";
+ 
+ export component SkinsPage inherits VerticalLayout {
+     in property <[SkinRow]> skins;
++    in property <[CapeRow]> capes;
+     in property <bool> busy;
+     // True when the active account is a Microsoft account.
+     in property <bool> supported;
+     in property <string> message;
+     callback add-skin();
++    callback new-skin();
++    callback edit(string);
+     callback equip(string);
+     callback remove(string);
++    // An empty id takes the cape off.
++    callback equip-cape(string);
+ 
+     padding: 28px;
+     spacing: 14px;
+ 
+     HorizontalLayout {
+-        spacing: 16px;
++        spacing: 10px;
+ 
+         VerticalLayout {
+             spacing: 4px;
+@@ -33,6 +38,15 @@ export component SkinsPage inherits VerticalLayout {
+                 font-size: 13px;
+             }
+         }
++        VerticalLayout {
++            alignment: start;
++            GhostButton {
++                text: "New skin";
++                clicked => {
++                    root.new-skin();
++                }
++            }
++        }
+         VerticalLayout {
+             alignment: start;
+             PrimaryButton {
+@@ -46,7 +60,7 @@ export component SkinsPage inherits VerticalLayout {
+     }
+ 
+     if !root.supported: Text {
+-        text: "Skins can only be changed for Microsoft accounts. Sign in with Microsoft on the Accounts page and make it the default account.";
++        text: "Skins and capes can only be changed for Microsoft accounts. Sign in with Microsoft on the Accounts page and make it the default account.";
+         color: Theme.text-dim;
+         font-size: 13px;
+         wrap: word-wrap;
+@@ -67,6 +81,102 @@ export component SkinsPage inherits VerticalLayout {
+         VerticalLayout {
+             spacing: 10px;
+ 
++            if root.capes.length > 0: Text {
++                text: "Capes";
++                color: Theme.accent;
++                font-size: 13px;
++                font-weight: 700;
++            }
++            if root.capes.length > 0: Rectangle {
++                height: 52px;
++                border-radius: Theme.radius;
++                background: Theme.surface;
++
++                HorizontalLayout {
++                    padding: 10px;
++                    spacing: 12px;
++
++                    Text {
++                        text: "No cape";
++                        color: Theme.text;
++                        font-size: 14px;
++                        vertical-alignment: center;
++                    }
++                    Rectangle { }
++                    VerticalLayout {
++                        alignment: center;
++                        GhostButton {
++                            text: "Take off";
++                            enabled: root.supported && !root.busy;
++                            clicked => {
++                                root.equip-cape("");
++                            }
++                        }
++                    }
++                }
++            }
++            for cape in root.capes: Rectangle {
++                height: 84px;
++                border-radius: Theme.radius;
++                background: Theme.surface;
++                border-width: cape.equipped ? 1px : 0px;
++                border-color: Theme.accent;
++
++                HorizontalLayout {
++                    padding: 10px;
++                    spacing: 14px;
++
++                    Rectangle {
++                        width: 40px;
++                        background: Theme.bg;
++                        border-radius: 4px;
++
++                        if cape.has-preview: Image {
++                            width: parent.width;
++                            height: parent.height;
++                            source: cape.preview;
++                            image-fit: contain;
++                            image-rendering: pixelated;
++                        }
++                    }
++                    VerticalLayout {
++                        alignment: center;
++                        spacing: 2px;
++
++                        Text {
++                            text: cape.name;
++                            color: Theme.text;
++                            font-size: 14px;
++                            font-weight: 700;
++                            overflow: elide;
++                        }
++                        if cape.equipped: Text {
++                            text: "Equipped";
++                            color: Theme.accent;
++                            font-size: 12px;
++                            font-weight: 700;
++                        }
++                    }
++                    if !cape.equipped: VerticalLayout {
++                        alignment: center;
++                        width: 100px;
++                        PrimaryButton {
++                            text: "Equip";
++                            enabled: root.supported && !root.busy;
++                            clicked => {
++                                root.equip-cape(cape.id);
++                            }
++                        }
++                    }
++                }
++            }
++
++            if root.skins.length > 0: Text {
++                text: "Skins";
++                color: Theme.accent;
++                font-size: 13px;
++                font-weight: 700;
++            }
+             for skin in root.skins: Rectangle {
+                 height: 160px;
+                 border-radius: Theme.radius;
+@@ -129,6 +239,12 @@ export component SkinsPage inherits VerticalLayout {
+                                 root.equip(skin.key);
+                             }
+                         }
++                        GhostButton {
++                            text: "Edit";
++                            clicked => {
++                                root.edit(skin.key);
++                            }
++                        }
+                         if skin.custom: GhostButton {
+                             text: "Remove";
+                             clicked => {
+diff --git a/apps/isl/ui/types.slint b/apps/isl/ui/types.slint
+index 4f23d6f..d225461 100644
+--- a/apps/isl/ui/types.slint
++++ b/apps/isl/ui/types.slint
+@@ -137,3 +137,12 @@ export struct ShotRow {
+     thumb: image,
+     has-thumb: bool,
+ }
++
++// One cape of the signed-in Minecraft account.
++export struct CapeRow {
++    id: string,
++    name: string,
++    equipped: bool,
++    preview: image,
++    has-preview: bool,
++}
+-- 
+2.43.0
+

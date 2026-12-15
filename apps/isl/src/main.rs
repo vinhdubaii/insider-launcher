@@ -6,6 +6,7 @@
 #![cfg_attr(all(not(debug_assertions), windows), windows_subsystem = "windows")]
 
 mod controller;
+mod editor;
 mod format;
 mod login;
 mod markdown;

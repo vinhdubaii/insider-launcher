@@ -15,7 +15,7 @@ use slint::{
 
 use crate::{
     AccountRow, AppWindow, BrowseRow, ContentRow, DocBlock, InstanceRow, LogRow,
-    ProjectInfo, ShotRow, SkinRow, VersionRow, WorldRow, format,
+    CapeRow, ProjectInfo, ShotRow, SkinRow, VersionRow, WorldRow, format,
 };
 
 /// An instance row that can travel between threads.
@@ -123,7 +123,7 @@ pub struct Bitmap {
 }
 
 impl Bitmap {
-    fn to_image(&self) -> Image {
+    pub fn to_image(&self) -> Image {
         Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
             &self.rgba,
             self.width,
@@ -152,9 +152,19 @@ pub struct SkinData {
     pub preview: Option<Arc<Bitmap>>,
 }
 
+/// A cape of the signed-in account.
+#[derive(Clone, Debug)]
+pub struct CapeData {
+    pub id: String,
+    pub name: String,
+    pub equipped: bool,
+    pub preview: Option<Arc<Bitmap>>,
+}
+
 /// The skins page.
 #[derive(Debug, Default)]
 pub struct SkinsPage {
+    pub capes: Vec<CapeData>,
     pub supported: bool,
     pub busy: bool,
     pub message: String,
@@ -385,6 +395,22 @@ fn apply_skins(ui: &AppWindow, page: SkinsPage) {
         })
         .collect();
     ui.set_skins(ModelRc::new(VecModel::from(skins)));
+
+    let capes: Vec<CapeRow> = page
+        .capes
+        .into_iter()
+        .map(|cape| {
+            let preview = cape.preview.as_deref().map(Bitmap::to_image);
+            CapeRow {
+                id: cape.id.into(),
+                name: cape.name.into(),
+                equipped: cape.equipped,
+                has_preview: preview.is_some(),
+                preview: preview.unwrap_or_default(),
+            }
+        })
+        .collect();
+    ui.set_capes(ModelRc::new(VecModel::from(capes)));
     ui.set_skins_supported(page.supported);
     ui.set_skins_busy(page.busy);
     ui.set_skins_message(page.message.into());

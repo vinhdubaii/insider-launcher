@@ -1,23 +1,28 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { SkinRow } from "types.slint";
+import { SkinRow, CapeRow } from "types.slint";
 import { PrimaryButton, GhostButton } from "components.slint";
 
 export component SkinsPage inherits VerticalLayout {
     in property <[SkinRow]> skins;
+    in property <[CapeRow]> capes;
     in property <bool> busy;
     // True when the active account is a Microsoft account.
     in property <bool> supported;
     in property <string> message;
     callback add-skin();
+    callback new-skin();
+    callback edit(string);
     callback equip(string);
     callback remove(string);
+    // An empty id takes the cape off.
+    callback equip-cape(string);
 
     padding: 28px;
     spacing: 14px;
 
     HorizontalLayout {
-        spacing: 16px;
+        spacing: 10px;
 
         VerticalLayout {
             spacing: 4px;
@@ -35,6 +40,15 @@ export component SkinsPage inherits VerticalLayout {
         }
         VerticalLayout {
             alignment: start;
+            GhostButton {
+                text: "New skin";
+                clicked => {
+                    root.new-skin();
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: start;
             PrimaryButton {
                 text: "Add skin";
                 enabled: root.supported && !root.busy;
@@ -46,7 +60,7 @@ export component SkinsPage inherits VerticalLayout {
     }
 
     if !root.supported: Text {
-        text: "Skins can only be changed for Microsoft accounts. Sign in with Microsoft on the Accounts page and make it the default account.";
+        text: "Skins and capes can only be changed for Microsoft accounts. Sign in with Microsoft on the Accounts page and make it the default account.";
         color: Theme.text-dim;
         font-size: 13px;
         wrap: word-wrap;
@@ -67,6 +81,102 @@ export component SkinsPage inherits VerticalLayout {
         VerticalLayout {
             spacing: 10px;
 
+            if root.capes.length > 0: Text {
+                text: "Capes";
+                color: Theme.accent;
+                font-size: 13px;
+                font-weight: 700;
+            }
+            if root.capes.length > 0: Rectangle {
+                height: 52px;
+                border-radius: Theme.radius;
+                background: Theme.surface;
+
+                HorizontalLayout {
+                    padding: 10px;
+                    spacing: 12px;
+
+                    Text {
+                        text: "No cape";
+                        color: Theme.text;
+                        font-size: 14px;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { }
+                    VerticalLayout {
+                        alignment: center;
+                        GhostButton {
+                            text: "Take off";
+                            enabled: root.supported && !root.busy;
+                            clicked => {
+                                root.equip-cape("");
+                            }
+                        }
+                    }
+                }
+            }
+            for cape in root.capes: Rectangle {
+                height: 84px;
+                border-radius: Theme.radius;
+                background: Theme.surface;
+                border-width: cape.equipped ? 1px : 0px;
+                border-color: Theme.accent;
+
+                HorizontalLayout {
+                    padding: 10px;
+                    spacing: 14px;
+
+                    Rectangle {
+                        width: 40px;
+                        background: Theme.bg;
+                        border-radius: 4px;
+
+                        if cape.has-preview: Image {
+                            width: parent.width;
+                            height: parent.height;
+                            source: cape.preview;
+                            image-fit: contain;
+                            image-rendering: pixelated;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+
+                        Text {
+                            text: cape.name;
+                            color: Theme.text;
+                            font-size: 14px;
+                            font-weight: 700;
+                            overflow: elide;
+                        }
+                        if cape.equipped: Text {
+                            text: "Equipped";
+                            color: Theme.accent;
+                            font-size: 12px;
+                            font-weight: 700;
+                        }
+                    }
+                    if !cape.equipped: VerticalLayout {
+                        alignment: center;
+                        width: 100px;
+                        PrimaryButton {
+                            text: "Equip";
+                            enabled: root.supported && !root.busy;
+                            clicked => {
+                                root.equip-cape(cape.id);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.skins.length > 0: Text {
+                text: "Skins";
+                color: Theme.accent;
+                font-size: 13px;
+                font-weight: 700;
+            }
             for skin in root.skins: Rectangle {
                 height: 160px;
                 border-radius: Theme.radius;
@@ -127,6 +237,12 @@ export component SkinsPage inherits VerticalLayout {
                             enabled: root.supported && !root.busy;
                             clicked => {
                                 root.equip(skin.key);
+                            }
+                        }
+                        GhostButton {
+                            text: "Edit";
+                            clicked => {
+                                root.edit(skin.key);
                             }
                         }
                         if skin.custom: GhostButton {

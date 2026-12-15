@@ -17,7 +17,7 @@ use slint::{ModelRc, SharedString, VecModel, Weak};
 use theseus::install::{InstallJobSnapshot, InstallJobStatus};
 use theseus::instance::InstallProjectWithDependenciesRequest;
 use theseus::logs::LogType;
-use theseus::minecraft_skins::{Skin, SkinSource};
+use theseus::minecraft_skins::{Cape, Skin, SkinSource};
 use theseus::pack::install_from::CreatePackLocation;
 use theseus::server_address::ServerAddress;
 use theseus::worlds::{SingleplayerGameMode, WorldDetails};
@@ -39,9 +39,11 @@ use uuid::Uuid;
 
 use crate::markdown::{self, Block};
 use crate::modrinth_auth::{self, AuthSeal};
+use crate::editor::{self, Canvas};
 use crate::skins;
 use crate::view::{
-    self, AccountData, Bitmap, BrowseData, ContentData, DocData, InstanceData,
+    self, AccountData, Bitmap, BrowseData, CapeData, ContentData, DocData,
+    InstanceData,
     InstancePage, LogData, ProjectData, ShotData, SkinData, SkinsPage,
     Snapshot, VersionData, WorldData,
 };
@@ -166,6 +168,23 @@ struct SkinItem {
     equipped: bool,
 }
 
+/// A cape of the signed-in account.
+#[derive(Clone, Debug)]
+struct CapeItem {
+    cape: Cape,
+    id: String,
+    name: String,
+    equipped: bool,
+}
+
+/// The skin being drawn in the editor.
+struct EditorSession {
+    canvas: Canvas,
+    slim: bool,
+    /// Where the pencil was a moment ago, to join it to the next spot.
+    last: Option<(usize, usize)>,
+}
+
 /// A skin picture the user picked, waiting for the model to be chosen.
 #[derive(Clone, Debug)]
 struct PendingSkin {
@@ -202,6 +221,9 @@ struct Data {
     skins: Vec<SkinItem>,
     /// Finished previews by `SkinItem::key`.
     skin_previews: HashMap<String, Arc<Bitmap>>,
+    capes: Vec<CapeItem>,
+    cape_previews: HashMap<String, Arc<Bitmap>>,
+    editor: Option<EditorSession>,
     skins_busy: bool,
     skins_message: String,
     pending_skin: Option<PendingSkin>,
@@ -382,6 +404,38 @@ impl Controller {
                 description.to_string(),
             );
         });
+
+        let this = self.clone();
+        window.on_cape_equip(move |id| this.cape_equip(id.to_string()));
+
+        let this = self.clone();
+        window.on_editor_new(move || this.editor_new());
+
+        let this = self.clone();
+        window.on_editor_open(move |key| this.editor_open(key.to_string()));
+
+        let this = self.clone();
+        window.on_editor_pointer(move |x, y, phase, tool, color| {
+            this.editor_pointer(x, y, phase, tool, color);
+        });
+
+        let this = self.clone();
+        window.on_editor_undo(move || this.editor_undo(false));
+
+        let this = self.clone();
+        window.on_editor_redo(move || this.editor_undo(true));
+
+        let this = self.clone();
+        window.on_editor_hex(move |text| this.editor_hex(text.as_str()));
+
+        let this = self.clone();
+        window.on_editor_slim_changed(move |slim| this.editor_slim(slim));
+
+        let this = self.clone();
+        window.on_editor_save(move || this.editor_save());
+
+        let this = self.clone();
+        window.on_editor_export(move || this.editor_export());
 
         let this = self.clone();
         window.on_skins_open(move || this.skins_open());
@@ -581,6 +635,16 @@ impl Controller {
                     .is_some_and(|account| account.provider == "Microsoft"),
                 busy: data.skins_busy,
                 message: data.skins_message.clone(),
+                capes: data
+                    .capes
+                    .iter()
+                    .map(|item| CapeData {
+                        id: item.id.clone(),
+                        name: item.name.clone(),
+                        equipped: item.equipped,
+                        preview: data.cape_previews.get(&item.id).cloned(),
+                    })
+                    .collect(),
                 items: data
                     .skins
                     .iter()
@@ -1858,7 +1922,9 @@ impl Controller {
                     data.skins_busy = false;
                 }
                 self.render();
+                self.reload_capes().await;
                 self.load_skin_previews().await;
+                self.load_cape_previews().await;
             }
             Err(error) => {
                 tracing::warn!("Could not load the skins: {error}");
@@ -1906,6 +1972,385 @@ impl Controller {
             });
         }
         while tasks.join_next().await.is_some() {}
+    }
+
+    async fn reload_capes(&self) {
+        match theseus::minecraft_skins::get_available_capes().await {
+            Ok(list) => {
+                let items: Vec<CapeItem> = list
+                    .into_iter()
+                    .map(|cape| CapeItem {
+                        id: cape.id.to_string(),
+                        name: cape.name.to_string(),
+                        equipped: cape.is_equipped,
+                        cape,
+                    })
+                    .collect();
+                self.data().capes = items;
+            }
+            Err(error) => {
+                tracing::warn!("Could not load the capes: {error}");
+                self.data().capes.clear();
+            }
+        }
+        self.render();
+    }
+
+    /// Draws a preview for every cape that does not have one yet.
+    async fn load_cape_previews(&self) {
+        let targets: Vec<(String, String)> = {
+            let data = self.data();
+            data.capes
+                .iter()
+                .filter(|item| !data.cape_previews.contains_key(&item.id))
+                .map(|item| (item.id.clone(), item.cape.texture.to_string()))
+                .collect()
+        };
+
+        let mut tasks = JoinSet::new();
+        for (id, texture) in targets {
+            let this = self.clone();
+            tasks.spawn(async move {
+                let Some(bytes) = fetch_texture(&this.http, &texture).await
+                else {
+                    return;
+                };
+                let preview = tokio::task::spawn_blocking(move || {
+                    make_cape_preview(&bytes)
+                })
+                .await
+                .ok()
+                .flatten();
+                let Some(preview) = preview else {
+                    return;
+                };
+
+                this.data().cape_previews.insert(id, Arc::new(preview));
+                this.render();
+            });
+        }
+        while tasks.join_next().await.is_some() {}
+    }
+
+    /// Capes belong to the skin that is worn, so changing the cape means
+    /// putting on the same skin again with another cape.
+    fn cape_equip(&self, id: String) {
+        let cape_id = if id.is_empty() {
+            None
+        } else {
+            Uuid::parse_str(&id).ok()
+        };
+        let worn = self
+            .data()
+            .skins
+            .iter()
+            .find(|item| item.equipped)
+            .map(|item| item.skin.clone());
+        let Some(mut skin) = worn else {
+            self.set_skins_message("Equip a skin first, the cape goes with it.");
+            return;
+        };
+        skin.cape_id = cape_id;
+
+        let this = self.clone();
+        self.rt.spawn(async move {
+            this.data().skins_busy = true;
+            this.render();
+
+            match theseus::minecraft_skins::equip_skin(skin).await {
+                Ok(()) => this.data().skins_message.clear(),
+                Err(error) => {
+                    tracing::warn!("Could not change the cape: {error}");
+                    this.data().skins_message =
+                        format!("Could not change the cape: {error}");
+                }
+            }
+            this.reload_skins().await;
+        });
+    }
+
+    // ------------------------------------------------------ skin editor
+
+    /// Runs `action` with the window, when it still exists. UI thread only.
+    fn with_ui(&self, action: impl FnOnce(&AppWindow)) {
+        if let Some(ui) = self.ui.upgrade() {
+            action(&ui);
+        }
+    }
+
+    fn set_editor_message(&self, message: &str) {
+        let message = message.to_string();
+        let _ = self
+            .ui
+            .upgrade_in_event_loop(move |ui| ui.set_editor_message(message.into()));
+    }
+
+    /// Shows the canvas, the figure and the undo buttons. UI thread only.
+    fn editor_refresh(&self, ui: &AppWindow) {
+        let (rgba, slim, can_undo, can_redo) = {
+            let data = self.data();
+            let Some(session) = data.editor.as_ref() else {
+                return;
+            };
+            (
+                session.canvas.rgba().to_vec(),
+                session.slim,
+                session.canvas.can_undo(),
+                session.canvas.can_redo(),
+            )
+        };
+
+        let size = editor::SIZE as u32;
+        ui.set_editor_canvas(rgba_image(&rgba, size, size));
+        if let Some(figure) = skins::preview(&rgba, size, size, slim) {
+            ui.set_editor_preview(rgba_image(
+                &figure,
+                skins::PREVIEW_WIDTH,
+                skins::PREVIEW_HEIGHT,
+            ));
+        }
+        ui.set_editor_can_undo(can_undo);
+        ui.set_editor_can_redo(can_redo);
+    }
+
+    fn editor_new(&self) {
+        self.data().editor = Some(EditorSession {
+            canvas: Canvas::blank(),
+            slim: false,
+            last: None,
+        });
+        self.with_ui(|ui| {
+            ui.set_editor_loading(false);
+            ui.set_editor_slim(false);
+            ui.set_editor_message("".into());
+            self.editor_refresh(ui);
+        });
+    }
+
+    /// Opens an existing skin in the editor.
+    fn editor_open(&self, key: String) {
+        let skin = self
+            .data()
+            .skins
+            .iter()
+            .find(|item| item.key == key)
+            .map(|item| (item.skin.texture.to_string(), item.slim));
+        let Some((texture, slim)) = skin else {
+            return;
+        };
+
+        self.data().editor = None;
+        self.with_ui(|ui| {
+            ui.set_editor_loading(true);
+            ui.set_editor_slim(slim);
+            ui.set_editor_message("".into());
+        });
+
+        let this = self.clone();
+        self.rt.spawn(async move {
+            let canvas = match fetch_texture(&this.http, &texture).await {
+                Some(bytes) => tokio::task::spawn_blocking(move || {
+                    let picture = image::load_from_memory(&bytes).ok()?.to_rgba8();
+                    let (width, height) = picture.dimensions();
+                    Canvas::from_texture(picture.as_raw(), width, height)
+                })
+                .await
+                .ok()
+                .flatten(),
+                None => None,
+            };
+
+            let loaded = canvas.is_some();
+            this.data().editor = Some(EditorSession {
+                canvas: canvas.unwrap_or_else(Canvas::blank),
+                slim,
+                last: None,
+            });
+
+            let again = this.clone();
+            let _ = this.ui.upgrade_in_event_loop(move |ui| {
+                ui.set_editor_loading(false);
+                if !loaded {
+                    ui.set_editor_message(
+                        "Could not load that skin, starting with an empty one.".into(),
+                    );
+                }
+                again.editor_refresh(&ui);
+            });
+        });
+    }
+
+    /// One mouse event on the picture. `phase`: 0 pressed, 1 moved while
+    /// pressed, 2 released. `x` and `y` go from 0 to 1 over the picture.
+    fn editor_pointer(&self, x: f32, y: f32, phase: i32, tool: i32, color: slint::Color) {
+        const PENCIL: i32 = 0;
+        const FILL: i32 = 2;
+        const PICKER: i32 = 3;
+
+        let inside = (0.0..1.0).contains(&x) && (0.0..1.0).contains(&y);
+        let cell = |value: f32| (value * editor::SIZE as f32) as usize;
+        let paint = if tool == PENCIL {
+            [color.red(), color.green(), color.blue(), color.alpha()]
+        } else {
+            // The eraser makes pixels see-through again.
+            [0, 0, 0, 0]
+        };
+
+        let mut picked = None;
+        {
+            let mut data = self.data();
+            let Some(session) = data.editor.as_mut() else {
+                return;
+            };
+
+            match phase {
+                0 if inside => {
+                    let at = (cell(x), cell(y));
+                    match tool {
+                        PICKER => picked = Some(session.canvas.pixel(at.0, at.1)),
+                        FILL => {
+                            session.canvas.begin_stroke();
+                            session.canvas.fill(at.0, at.1, [color.red(), color.green(), color.blue(), color.alpha()]);
+                        }
+                        _ => {
+                            session.canvas.begin_stroke();
+                            session.canvas.set(at.0, at.1, paint);
+                            session.last = Some(at);
+                        }
+                    }
+                }
+                1 if inside => {
+                    let at = (cell(x), cell(y));
+                    match tool {
+                        PICKER => picked = Some(session.canvas.pixel(at.0, at.1)),
+                        FILL => {}
+                        _ => {
+                            let from = session.last.unwrap_or(at);
+                            session.canvas.line(from, at, paint);
+                            session.last = Some(at);
+                        }
+                    }
+                }
+                // Left the picture or let go of the button.
+                _ => session.last = None,
+            }
+        }
+
+        self.with_ui(|ui| {
+            if let Some([red, green, blue, alpha]) = picked {
+                ui.set_editor_color(slint::Color::from_argb_u8(alpha, red, green, blue));
+            }
+            self.editor_refresh(ui);
+        });
+    }
+
+    fn editor_undo(&self, redo: bool) {
+        {
+            let mut data = self.data();
+            let Some(session) = data.editor.as_mut() else {
+                return;
+            };
+            if redo {
+                session.canvas.redo();
+            } else {
+                session.canvas.undo();
+            }
+        }
+        self.with_ui(|ui| self.editor_refresh(ui));
+    }
+
+    fn editor_hex(&self, text: &str) {
+        match editor::parse_hex(text) {
+            Some([red, green, blue, _]) => self.with_ui(|ui| {
+                ui.set_editor_color(slint::Color::from_rgb_u8(red, green, blue));
+                ui.set_editor_message("".into());
+            }),
+            None => self.with_ui(|ui| {
+                ui.set_editor_message("Use a colour like #ff8000.".into());
+            }),
+        }
+    }
+
+    fn editor_slim(&self, slim: bool) {
+        if let Some(session) = self.data().editor.as_mut() {
+            session.slim = slim;
+        }
+        self.with_ui(|ui| self.editor_refresh(ui));
+    }
+
+    /// The picture and model of the skin in the editor, as a PNG.
+    fn editor_png(&self) -> Option<(Vec<u8>, bool)> {
+        let data = self.data();
+        let session = data.editor.as_ref()?;
+        Some((encode_png(session.canvas.rgba())?, session.slim))
+    }
+
+    fn editor_save(&self) {
+        let Some((png, slim)) = self.editor_png() else {
+            return;
+        };
+
+        self.with_ui(|ui| {
+            ui.set_editor_busy(true);
+            ui.set_editor_message("".into());
+        });
+        let this = self.clone();
+        self.rt.spawn(async move {
+            let variant = if slim {
+                MinecraftSkinVariant::Slim
+            } else {
+                MinecraftSkinVariant::Classic
+            };
+            let result = theseus::minecraft_skins::add_and_equip_custom_skin(
+                bytes::Bytes::from(png),
+                variant,
+                None,
+            )
+            .await;
+
+            match result {
+                Ok(_) => {
+                    let _ = this.ui.upgrade_in_event_loop(|ui| {
+                        ui.set_editor_busy(false);
+                        ui.set_page(7);
+                    });
+                    this.reload_skins().await;
+                }
+                Err(error) => {
+                    tracing::warn!("Could not save the skin: {error}");
+                    let message = format!("Could not save the skin: {error}");
+                    let _ = this.ui.upgrade_in_event_loop(move |ui| {
+                        ui.set_editor_busy(false);
+                        ui.set_editor_message(message.into());
+                    });
+                }
+            }
+        });
+    }
+
+    fn editor_export(&self) {
+        let Some((png, _)) = self.editor_png() else {
+            return;
+        };
+
+        let this = self.clone();
+        self.rt.spawn(async move {
+            let picked = rfd::AsyncFileDialog::new()
+                .set_title("Export the skin")
+                .set_file_name("skin.png")
+                .add_filter("Skin picture", &["png"])
+                .save_file()
+                .await;
+            let Some(file) = picked else {
+                return;
+            };
+
+            let path = file.path().with_extension("png");
+            match std::fs::write(&path, png) {
+                Ok(()) => this.set_editor_message(&format!("Saved {}", path.display())),
+                Err(error) => this.set_editor_message(&format!("Could not save it: {error}")),
+            }
+        });
     }
 
     fn skin_by_key(&self, key: &str) -> Option<Skin> {
@@ -2963,4 +3408,37 @@ async fn fetch_texture(http: &reqwest::Client, address: &str) -> Option<Vec<u8>>
         }
         _ => None,
     }
+}
+
+/// A Slint picture from raw RGBA bytes.
+fn rgba_image(rgba: &[u8], width: u32, height: u32) -> slint::Image {
+    slint::Image::from_rgba8(
+        slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+            rgba, width, height,
+        ),
+    )
+}
+
+/// Draws the back of a cape picture.
+fn make_cape_preview(bytes: &[u8]) -> Option<Bitmap> {
+    let picture = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let (width, height) = picture.dimensions();
+    let rgba = skins::cape_preview(picture.as_raw(), width, height)?;
+    Some(Bitmap {
+        width: skins::CAPE_PREVIEW_WIDTH,
+        height: skins::CAPE_PREVIEW_HEIGHT,
+        rgba,
+    })
+}
+
+/// A 64x64 skin picture as PNG bytes.
+fn encode_png(rgba: &[u8]) -> Option<Vec<u8>> {
+    let size = editor::SIZE as u32;
+    let picture = image::RgbaImage::from_raw(size, size, rgba.to_vec())?;
+
+    let mut bytes = Vec::new();
+    picture
+        .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+        .ok()?;
+    Some(bytes)
 }

@@ -39,6 +39,7 @@ export component PrimaryButton inherits Rectangle {
 // Outlined button for secondary actions.
 export component GhostButton inherits Rectangle {
     in property <string> text;
+    in property <bool> enabled: true;
     callback clicked();
 
     height: 34px;
@@ -46,7 +47,8 @@ export component GhostButton inherits Rectangle {
     border-radius: 8px;
     border-width: 1px;
     border-color: Theme.border;
-    background: area.has-hover ? Theme.surface-hover : transparent;
+    opacity: root.enabled ? 1.0 : 0.5;
+    background: root.enabled && area.has-hover ? Theme.surface-hover : transparent;
 
     Text {
         width: parent.width;
@@ -59,6 +61,7 @@ export component GhostButton inherits Rectangle {
     }
 
     area := TouchArea {
+        enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => {
             root.clicked();

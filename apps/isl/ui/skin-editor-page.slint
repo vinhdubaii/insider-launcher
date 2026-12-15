@@ -1,0 +1,278 @@
+import { LineEdit, Switch } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { PrimaryButton, GhostButton } from "components.slint";
+
+// Draws a skin pixel by pixel.
+export component SkinEditorPage inherits VerticalLayout {
+    in property <image> canvas;
+    in property <image> preview;
+    in property <bool> loading;
+    in property <bool> busy;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    in property <string> message;
+    in-out property <color> color: #d93a3a;
+    // 0 = pencil, 1 = eraser, 2 = fill, 3 = colour picker.
+    in-out property <int> tool: 0;
+    in-out property <bool> slim: false;
+    // x and y go from 0 to 1 over the picture. phase: 0 = pressed, 1 = moved
+    // while pressed, 2 = released.
+    callback pointer(float, float, int);
+    callback undo();
+    callback redo();
+    callback apply-hex(string);
+    callback slim-changed(bool);
+    callback save();
+    callback export-png();
+    callback close();
+
+    padding: 28px;
+    spacing: 14px;
+
+    HorizontalLayout {
+        spacing: 12px;
+
+        VerticalLayout {
+            spacing: 4px;
+            Text {
+                text: "Skin editor";
+                color: Theme.text;
+                font-size: 24px;
+                font-weight: 800;
+            }
+            Text {
+                text: "Paint on the skin picture. The outlines mark the front of each body part.";
+                color: Theme.text-dim;
+                font-size: 12px;
+            }
+        }
+        VerticalLayout {
+            alignment: start;
+            GhostButton {
+                text: "Close";
+                clicked => {
+                    root.close();
+                }
+            }
+        }
+    }
+
+    if root.loading: Text {
+        text: "Loading the skin...";
+        color: Theme.text-dim;
+        font-size: 13px;
+    }
+
+    HorizontalLayout {
+        spacing: 18px;
+        alignment: start;
+
+        // The skin picture.
+        VerticalLayout {
+            alignment: start;
+
+            Rectangle {
+                width: 320px;
+                height: 320px;
+                background: #2a2d33;
+                clip: true;
+
+                Image {
+                    width: 320px;
+                    height: 320px;
+                    source: root.canvas;
+                    image-rendering: pixelated;
+                }
+
+                // Front of head, body, arms and legs.
+                for guide in [[8, 8, 8, 8], [20, 20, 8, 12], [44, 20, 4, 12], [36, 52, 4, 12], [4, 20, 4, 12], [20, 52, 4, 12]]: Rectangle {
+                    x: guide[0] * 5px;
+                    y: guide[1] * 5px;
+                    width: guide[2] * 5px;
+                    height: guide[3] * 5px;
+                    border-width: 1px;
+                    border-color: #ffffff55;
+                }
+
+                area := TouchArea {
+                    mouse-cursor: crosshair;
+                    enabled: !root.loading;
+
+                    pointer-event(event) => {
+                        if (event.button == PointerEventButton.left) {
+                            if (event.kind == PointerEventKind.down) {
+                                root.pointer(self.pressed-x / self.width, self.pressed-y / self.height, 0);
+                            } else if (event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel) {
+                                root.pointer(0, 0, 2);
+                            }
+                        }
+                    }
+                    moved => {
+                        if (self.pressed) {
+                            root.pointer(self.mouse-x / self.width, self.mouse-y / self.height, 1);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Tools.
+        VerticalLayout {
+            width: 250px;
+            spacing: 12px;
+            alignment: start;
+
+            HorizontalLayout {
+                spacing: 6px;
+
+                for label[index] in ["Pencil", "Eraser", "Fill", "Picker"]: Rectangle {
+                    height: 30px;
+                    border-radius: 15px;
+                    border-width: 1px;
+                    border-color: root.tool == index ? Theme.accent : Theme.border;
+                    background: root.tool == index ? Theme.surface-hover : transparent;
+
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: label;
+                        color: root.tool == index ? Theme.accent : Theme.text;
+                        font-size: 12px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => {
+                            root.tool = index;
+                        }
+                    }
+                }
+            }
+
+            // Colour.
+            HorizontalLayout {
+                spacing: 8px;
+
+                Rectangle {
+                    width: 34px;
+                    height: 34px;
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    background: root.color;
+                }
+                hex := LineEdit {
+                    placeholder-text: "#rrggbb";
+                    accepted(text) => {
+                        root.apply-hex(text);
+                    }
+                }
+                GhostButton {
+                    text: "Use";
+                    min-width: 50px;
+                    clicked => {
+                        root.apply-hex(hex.text);
+                    }
+                }
+            }
+            for row in [0, 1]: HorizontalLayout {
+                spacing: 4px;
+
+                for swatch in row == 0
+                    ? [#000000, #ffffff, #7f7f7f, #c3c3c3, #880015, #ed1c24, #ff7f27, #fff200]
+                    : [#22b14c, #00a2e8, #3f48cc, #a349a4, #b97a57, #ffaec9, #ffc90e, #b5e61d]: Rectangle {
+                    height: 26px;
+                    border-radius: 4px;
+                    background: swatch;
+                    border-width: 1px;
+                    border-color: Theme.border;
+
+                    TouchArea {
+                        mouse-cursor: MouseCursor.pointer;
+                        clicked => {
+                            root.color = swatch;
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                GhostButton {
+                    text: "Undo";
+                    enabled: root.can-undo;
+                    clicked => {
+                        root.undo();
+                    }
+                }
+                GhostButton {
+                    text: "Redo";
+                    enabled: root.can-redo;
+                    clicked => {
+                        root.redo();
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+
+                Text {
+                    text: "Slim arms";
+                    color: Theme.text;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                }
+                Switch {
+                    checked <=> root.slim;
+                    toggled => {
+                        root.slim-changed(root.slim);
+                    }
+                }
+            }
+
+            // The standing figure.
+            Rectangle {
+                height: 200px;
+                background: Theme.bg;
+                border-radius: 8px;
+
+                Image {
+                    width: parent.width;
+                    height: parent.height;
+                    source: root.preview;
+                    image-fit: contain;
+                    image-rendering: pixelated;
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: start;
+
+        PrimaryButton {
+            text: root.busy ? "Saving..." : "Save and equip";
+            enabled: !root.busy && !root.loading;
+            clicked => {
+                root.save();
+            }
+        }
+        GhostButton {
+            text: "Export PNG";
+            clicked => {
+                root.export-png();
+            }
+        }
+        if root.message != "": Text {
+            text: root.message;
+            color: Theme.text-dim;
+            font-size: 13px;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+}

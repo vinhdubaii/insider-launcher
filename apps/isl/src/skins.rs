@@ -163,6 +163,42 @@ fn blend(bottom: [u8; 4], top: [u8; 4]) -> [u8; 4] {
     ]
 }
 
+/// Size of the cape preview: the back of a cape is 10x16 skin pixels.
+pub const CAPE_PREVIEW_WIDTH: u32 = 10 * SCALE;
+pub const CAPE_PREVIEW_HEIGHT: u32 = 16 * SCALE;
+
+/// Cuts the outside of a cape (the side seen from behind) out of its texture
+/// and makes it `SCALE` times bigger. Capes are 64x32, or a multiple of that
+/// for high resolution capes. `None` when the picture is not a cape.
+pub fn cape_preview(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    let (width, height) = (width as usize, height as usize);
+    if width == 0
+        || width % 64 != 0
+        || height != width / 2
+        || rgba.len() != width * height * 4
+    {
+        return None;
+    }
+
+    let unit = width / 64;
+    let scale = SCALE as usize;
+    let mut bytes =
+        vec![0u8; (CAPE_PREVIEW_WIDTH * CAPE_PREVIEW_HEIGHT * 4) as usize];
+
+    for y in 0..16 * scale {
+        for x in 0..10 * scale {
+            // The cape starts one cape pixel in from the corner. Taking the
+            // middle of a cape pixel keeps high resolution capes crisp.
+            let source_x = (1 + x / scale) * unit + unit / 2;
+            let source_y = (1 + y / scale) * unit + unit / 2;
+            let at = (source_y * width + source_x) * 4;
+            let to = (y * CAPE_PREVIEW_WIDTH as usize + x) * 4;
+            bytes[to..to + 4].copy_from_slice(&rgba[at..at + 4]);
+        }
+    }
+    Some(bytes)
+}
+
 /// Reads the bytes of a `data:...;base64,...` address.
 pub fn decode_data_url(address: &str) -> Option<Vec<u8>> {
     let rest = address.strip_prefix("data:")?;
@@ -279,6 +315,36 @@ mod tests {
         assert_eq!(blend([10, 20, 30, 255], [0, 0, 0, 0]), [10, 20, 30, 255]);
         assert_eq!(blend([0; 4], [0; 4]), [0; 4]);
         assert_eq!(blend([10, 20, 30, 255], [200, 100, 50, 255]), [200, 100, 50, 255]);
+    }
+
+    #[test]
+    fn the_back_of_a_cape_is_cut_out() {
+        // Red where the back of a cape is, blue elsewhere.
+        let rgba = skin(32, |x, y| {
+            if (1..11).contains(&x) && (1..17).contains(&y) {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            }
+        });
+        let preview = cape_preview(&rgba, 64, 32).unwrap();
+
+        assert_eq!(
+            preview.len(),
+            (CAPE_PREVIEW_WIDTH * CAPE_PREVIEW_HEIGHT * 4) as usize
+        );
+        // Every pixel of the preview is red.
+        assert!(preview.chunks(4).all(|pixel| pixel == [255, 0, 0, 255]));
+    }
+
+    #[test]
+    fn high_resolution_capes_and_other_pictures() {
+        // A 128x64 cape is twice as big.
+        let rgba = vec![9u8; 128 * 64 * 4];
+        assert!(cape_preview(&rgba, 128, 64).is_some());
+        assert!(cape_preview(&rgba, 128, 32).is_none());
+        assert!(cape_preview(&[0; 16], 2, 2).is_none());
+        assert!(cape_preview(&[], 0, 0).is_none());
     }
 
     #[test]
