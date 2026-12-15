@@ -1,0 +1,623 @@
+import { Theme } from "theme.slint";
+
+/// Icon outlines as SVG path data on a 24 x 24 grid.
+export global Icons {
+    out property <string> home: "M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z";
+    out property <string> library: "M3 3h8v8H3V3zm10 0h8v8h-8V3zM3 13h8v8H3v-8zm10 0h8v8h-8v-8z";
+    out property <string> browse: "M20.5 11H19V7c0-1.1-.9-2-2-2h-4V3.5C13 2.12 11.88 1 10.5 1S8 2.12 8 3.5V5H4c-1.1 0-1.99.9-1.99 2v3.8H3.5c1.49 0 2.7 1.21 2.7 2.7s-1.21 2.7-2.7 2.7H2V20c0 1.1.9 2 2 2h3.8v-1.5c0-1.49 1.21-2.7 2.7-2.7 1.49 0 2.7 1.21 2.7 2.7V22H17c1.1 0 2-.9 2-2v-4h1.5c1.38 0 2.5-1.12 2.5-2.5S21.88 11 20.5 11z";
+    out property <string> accounts: "M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z";
+    out property <string> skins: "M8 3L2 6l2 4 3-1.5V21h10V8.5L20 10l2-4-6-3c-.5 1.2-2 2-4 2s-3.5-.8-4-2z";
+    out property <string> settings: "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z";
+    out property <string> power: "M13 3h-2v10h2V3zm4.83 2.17l-1.42 1.42C17.99 7.86 19 9.81 19 12c0 3.87-3.13 7-7 7s-7-3.13-7-7c0-2.19 1.01-4.14 2.58-5.42L6.17 5.17C4.23 6.82 3 9.26 3 12c0 4.97 4.03 9 9 9s9-4.03 9-9c0-2.74-1.23-5.18-3.17-6.83z";
+    out property <string> add: "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z";
+    out property <string> download: "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z";
+    out property <string> back:"M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z";
+    out property <string> search: "M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z";
+}
+
+/// A single-color icon drawn from one of the `Icons` outlines.
+export component Glyph inherits Path {
+    in property <string> data;
+    in property <length> size: 22px;
+    in property <brush> tint: Theme.text;
+
+    width: root.size;
+    height: root.size;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    commands: root.data;
+    fill: root.tint;
+    fill-rule: FillRule.evenodd;
+}
+
+/// A key cap followed by what the key does, for the bottom bar.
+export component KeyHint inherits Rectangle {
+    in property <string> key;
+    in property <string> label;
+
+    height: 24px;
+    width: cap.width + 8px + name.preferred-width;
+
+    cap := Rectangle {
+        x: 0px;
+        width: max(24px, key-text.preferred-width + 16px);
+        height: 24px;
+        border-radius: 6px;
+        background: Theme.text;
+
+        key-text := Text {
+            width: parent.width;
+            height: parent.height;
+            text: root.key;
+            color: Theme.bg;
+            font-size: 12px;
+            font-weight: 800;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    name := Text {
+        x: cap.width + 8px;
+        height: parent.height;
+        text: root.label;
+        color: Theme.text;
+        font-size: 13px;
+        font-weight: 800;
+        letter-spacing: 0.5px;
+        vertical-alignment: center;
+    }
+}
+
+component BarButton inherits Rectangle {
+    in property <string> glyph;
+    callback clicked();
+
+    width: 38px;
+    height: 38px;
+    border-radius: 8px;
+    background: area.has-hover ? Theme.surface-hover : transparent;
+
+    Glyph {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        data: root.glyph;
+        size: 20px;
+        tint: Theme.text;
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+component AccountChip inherits Rectangle {
+    in property <string> name;
+    in property <bool> signed-in;
+    callback clicked();
+
+    property <length> label-width: min(label.preferred-width, 160px);
+
+    height: 32px;
+    width: 36px + root.label-width + 14px;
+    border-radius: 16px;
+    background: area.has-hover ? Theme.surface-hover : Theme.surface;
+
+    Rectangle {
+        x: 4px;
+        y: 4px;
+        width: 24px;
+        height: 24px;
+        border-radius: 12px;
+        background: Theme.accent;
+
+        Glyph {
+            x: 4px;
+            y: 4px;
+            data: Icons.accounts;
+            size: 16px;
+            tint: Theme.accent-text;
+        }
+    }
+
+    label := Text {
+        x: 36px;
+        width: root.label-width;
+        height: parent.height;
+        text: root.signed-in ? root.name : "Sign in";
+        color: Theme.text;
+        font-size: 13px;
+        font-weight: 700;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+/// The strip across the top: where you are, search, account and the clock.
+export component TopBar inherits Rectangle {
+    in property <string> title;
+    in property <string> clock;
+    in property <string> account-name;
+    in property <bool> signed-in;
+    in property <bool> can-go-back;
+    callback back();
+    callback search();
+    callback account();
+
+    height: Theme.bar-height;
+    background: Theme.bar;
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 18px;
+        spacing: 10px;
+
+        if root.can-go-back: VerticalLayout {
+            alignment: center;
+            BarButton {
+                glyph: Icons.back;
+                clicked => {
+                    root.back();
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Text {
+                text: "ISL";
+                color: Theme.accent-bright;
+                font-size: 18px;
+                font-weight: 900;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Text {
+                text: root.title;
+                color: Theme.text-dim;
+                font-size: 14px;
+                font-weight: 700;
+            }
+        }
+        Rectangle { }
+        VerticalLayout {
+            alignment: center;
+            BarButton {
+                glyph: Icons.search;
+                clicked => {
+                    root.search();
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            AccountChip {
+                name: root.account-name;
+                signed-in: root.signed-in;
+                clicked => {
+                    root.account();
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Text {
+                text: root.clock;
+                color: Theme.text;
+                font-size: 17px;
+                font-weight: 700;
+            }
+        }
+    }
+}
+
+component MenuButton inherits Rectangle {
+    callback clicked();
+
+    height: 28px;
+    width: 56px + 10px + name.preferred-width;
+
+    Rectangle {
+        x: 0px;
+        width: 56px;
+        height: 28px;
+        border-radius: 14px;
+        background: area.has-hover ? Theme.accent-bright : Theme.text;
+
+        Text {
+            width: parent.width;
+            height: parent.height;
+            text: "ISL";
+            color: Theme.bg;
+            font-size: 12px;
+            font-weight: 900;
+            letter-spacing: 1px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    name := Text {
+        x: 66px;
+        height: parent.height;
+        text: "MENU";
+        color: Theme.text;
+        font-size: 13px;
+        font-weight: 800;
+        letter-spacing: 0.5px;
+        vertical-alignment: center;
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+/// The strip across the bottom. The `ISL MENU` button sits on the left, the
+/// message in the middle, and whatever is placed inside it (key hints) on the
+/// right.
+export component BottomBar inherits Rectangle {
+    in property <string> status;
+    callback menu();
+
+    height: Theme.bar-height;
+    background: Theme.bar;
+
+    Rectangle {
+        y: 0px;
+        height: 1px;
+        background: Theme.border;
+    }
+
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 22px;
+        spacing: 24px;
+
+        VerticalLayout {
+            alignment: center;
+            MenuButton {
+                clicked => {
+                    root.menu();
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Text {
+                text: root.status;
+                color: Theme.text-dim;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 22px;
+                @children
+            }
+        }
+    }
+}
+
+component MenuItem inherits Rectangle {
+    in property <string> text;
+    in property <string> glyph;
+    in property <bool> selected;
+    in property <bool> focused;
+    callback clicked();
+    callback hover();
+
+    height: 54px;
+    background: root.focused ? Theme.surface-hover : transparent;
+
+    if root.focused: Rectangle {
+        x: 0px;
+        y: 8px;
+        width: 4px;
+        height: parent.height - 16px;
+        border-radius: 2px;
+        background: Theme.accent-bright;
+    }
+
+    HorizontalLayout {
+        padding-left: 26px;
+        padding-right: 16px;
+        spacing: 18px;
+
+        VerticalLayout {
+            alignment: center;
+            Glyph {
+                data: root.glyph;
+                tint: root.selected ? Theme.accent-bright : Theme.text-dim;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Text {
+                text: root.text;
+                color: Theme.text;
+                font-size: 18px;
+                font-weight: root.selected ? 700 : 400;
+            }
+        }
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        changed has-hover => {
+            if (self.has-hover) {
+                root.hover();
+            }
+        }
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+/// The navigation menu that slides in from the left over a dimmed page. `page`
+/// is the page the app is on, so the matching entry can be marked, and
+/// `focus-index` is the entry the keyboard or mouse is on.
+export component MenuPanel inherits Rectangle {
+    in property <bool> open;
+    in property <int> page;
+    in property <int> focus-index;
+    in property <bool> show-skins;
+    in property <string> account-name;
+    in property <bool> signed-in;
+    in property <string> version;
+    callback activate(int);
+    callback hover-item(int);
+    callback close();
+
+    property <float> progress: root.open ? 1.0 : 0.0;
+    animate progress {
+        duration: 180ms;
+        easing: ease-out;
+    }
+
+    visible: root.progress > 0.001;
+
+    Rectangle {
+        background: Theme.overlay;
+        opacity: root.progress;
+
+        TouchArea {
+            clicked => {
+                root.close();
+            }
+        }
+    }
+
+    Rectangle {
+        x: -self.width * (1 - root.progress);
+        width: 280px;
+        height: parent.height;
+        background: Theme.sidebar;
+
+        Rectangle {
+            x: parent.width - 1px;
+            width: 1px;
+            background: Theme.border;
+        }
+
+        TouchArea { }
+
+        VerticalLayout {
+            padding-top: 24px;
+            padding-bottom: 20px;
+
+            Rectangle { }
+
+            MenuItem {
+                text: "Home";
+                glyph: Icons.home;
+                selected: root.page == 0;
+                focused: root.focus-index == 0;
+                hover => {
+                    root.hover-item(0);
+                }
+                clicked => {
+                    root.activate(0);
+                }
+            }
+            MenuItem {
+                text: "Library";
+                glyph: Icons.library;
+                selected: root.page == 1 || root.page == 5;
+                focused: root.focus-index == 1;
+                hover => {
+                    root.hover-item(1);
+                }
+                clicked => {
+                    root.activate(1);
+                }
+            }
+            MenuItem {
+                text: "Browse";
+                glyph: Icons.browse;
+                selected: root.page == 2 || root.page == 4;
+                focused: root.focus-index == 2;
+                hover => {
+                    root.hover-item(2);
+                }
+                clicked => {
+                    root.activate(2);
+                }
+            }
+            MenuItem {
+                text: "Accounts";
+                glyph: Icons.accounts;
+                selected: root.page == 3;
+                focused: root.focus-index == 3;
+                hover => {
+                    root.hover-item(3);
+                }
+                clicked => {
+                    root.activate(3);
+                }
+            }
+            if root.show-skins: MenuItem {
+                text: "Skins";
+                glyph: Icons.skins;
+                selected: root.page == 7 || root.page == 8;
+                focused: root.focus-index == 4;
+                hover => {
+                    root.hover-item(4);
+                }
+                clicked => {
+                    root.activate(4);
+                }
+            }
+            MenuItem {
+                text: "Settings";
+                glyph: Icons.settings;
+                selected: root.page == 6;
+                focused: root.focus-index == (root.show-skins ? 5 : 4);
+                hover => {
+                    root.hover-item((root.show-skins ? 5 : 4));
+                }
+                clicked => {
+                    root.activate((root.show-skins ? 5 : 4));
+                }
+            }
+            MenuItem {
+                text: "Power";
+                glyph: Icons.power;
+                focused: root.focus-index == (root.show-skins ? 6 : 5);
+                hover => {
+                    root.hover-item((root.show-skins ? 6 : 5));
+                }
+                clicked => {
+                    root.activate((root.show-skins ? 6 : 5));
+                }
+            }
+
+            Rectangle { }
+
+            VerticalLayout {
+                padding-left: 26px;
+                padding-right: 16px;
+                spacing: 2px;
+
+                Text {
+                    text: root.signed-in ? root.account-name : "Not signed in";
+                    color: Theme.text;
+                    font-size: 13px;
+                    font-weight: 700;
+                    overflow: elide;
+                }
+                Text {
+                    text: "Version " + root.version;
+                    color: Theme.text-dim;
+                    font-size: 11px;
+                }
+            }
+        }
+    }
+}
+
+component PowerRow inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+
+    height: 54px;
+    background: area.has-hover ? Theme.surface-hover : Theme.surface;
+
+    Text {
+        x: 16px;
+        width: parent.width - 32px;
+        height: parent.height;
+        text: root.text;
+        color: Theme.text;
+        font-size: 17px;
+        vertical-alignment: center;
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+/// The Power list: minimize or exit ISL, grouped like the Steam power menu.
+export component PowerDialog inherits Rectangle {
+    in property <bool> open;
+    callback minimize();
+    callback exit();
+    callback cancel();
+
+    visible: root.open;
+    background: Theme.overlay;
+
+    TouchArea {
+        clicked => {
+            root.cancel();
+        }
+    }
+
+    if root.open: VerticalLayout {
+        width: min(316px, parent.width - 40px);
+        alignment: center;
+        spacing: 14px;
+        x: (parent.width - self.width) / 2;
+        y: 0px;
+        height: parent.height;
+
+        Text {
+            text: "Power";
+            color: Theme.text;
+            font-size: 20px;
+            font-weight: 700;
+            horizontal-alignment: center;
+        }
+
+        VerticalLayout {
+            PowerRow {
+                text: "Minimize ISL";
+                clicked => {
+                    root.minimize();
+                }
+            }
+            PowerRow {
+                text: "Exit ISL";
+                clicked => {
+                    root.exit();
+                }
+            }
+        }
+
+        VerticalLayout {
+            PowerRow {
+                text: "Cancel";
+                clicked => {
+                    root.cancel();
+                }
+            }
+        }
+    }
+}

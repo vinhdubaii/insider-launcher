@@ -197,9 +197,9 @@ export component SettingsPage inherits VerticalLayout {
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: start;
-                    for name[index] in ["Dark", "Light", "OLED"]: Chip {
+                    for name[index] in ["Dark", "Light"]: Chip {
                         text: name;
-                        selected: Prefs.theme == index;
+                        selected: (Prefs.theme == 1) == (index == 1);
                         clicked => {
                             Prefs.theme = index;
                         }

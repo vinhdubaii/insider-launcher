@@ -1,7 +1,9 @@
 import { ScrollView, LineEdit } from "std-widgets.slint";
 import { Theme, Prefs } from "theme.slint";
 import { InstanceRow, AccountRow, BrowseRow } from "types.slint";
-import { PrimaryButton, GhostButton, InstanceCard, BrowseCard } from "components.slint";
+import { PrimaryButton, GhostButton, BrowseCard } from "components.slint";
+import { InstanceTile, MoreTile, ActionTile } from "cards.slint";
+import { Icons } from "chrome.slint";
 
 // Title and optional subtitle used at the top of every page.
 component PageHeader inherits VerticalLayout {
@@ -40,69 +42,132 @@ component EmptyHint inherits Rectangle {
     }
 }
 
-export component HomePage inherits VerticalLayout {
+/// Small caps label that starts a group of tiles.
+component SectionTitle inherits Text {
+    color: Theme.text-dim;
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: 1.5px;
+}
+
+export component HomePage inherits Rectangle {
     in property <[InstanceRow]> recent;
     in property <string> account-name;
     in property <bool> signed-in;
+    // The tile the keyboard or mouse is on. Tiles are numbered from the first
+    // recent instance, then the "View more" tile, then the shortcuts.
+    in property <int> focus-index;
+    // How many tiles the "Jump back in" row has, "View more" included.
+    in property <int> hero-count;
     callback play(string);
     callback stop(string);
-    callback folder(string);
     callback open(string);
     callback go-accounts();
+    callback go-library();
+    callback go-browse();
+    callback go-skins();
+    callback new-instance();
+    callback import-pack();
+    callback hover-item(int);
 
-    padding: 28px;
-    spacing: 18px;
+    property <length> capsule-width: 340px;
+    property <length> capsule-art: 190px;
+    property <length> capsule-pitch: root.capsule-width + 16px;
+    property <length> row-margin: 14px;
+    property <int> backdrop-index: max(0, min(root.focus-index, root.recent.length - 1));
+    property <length> focus-x: root.focus-index * root.capsule-pitch;
+    property <length> focus-w: root.focus-index < root.recent.length ? root.capsule-width : 200px;
 
-    PageHeader {
-        title: root.signed-in ? "Welcome back, " + root.account-name : "Welcome to ISL";
-        subtitle: "Insider Minecraft Launcher";
+    changed focus-x => {
+        if (root.focus-index < root.hero-count) {
+            if (-hero.content-x > root.focus-x) {
+                hero.content-x = -root.focus-x;
+            } else if (-hero.content-x + hero.width < root.focus-x + root.focus-w) {
+                hero.content-x = hero.width - (root.focus-x + root.focus-w);
+            }
+        }
     }
 
-    if !root.signed-in: Rectangle {
-        height: 72px;
-        border-radius: Theme.radius;
-        background: Theme.surface;
-        border-width: 1px;
-        border-color: Theme.accent;
+    if root.recent.length > 0 && root.recent[root.backdrop-index].has-icon && Prefs.show-jump-in: Image {
+        y: 0px;
+        width: parent.width;
+        height: 380px;
+        source: root.recent[root.backdrop-index].icon;
+        image-fit: cover;
+        opacity: 0.35;
+    }
+    Rectangle {
+        y: 0px;
+        height: 380px;
+        background: @linear-gradient(180deg, #00000030 0%, Theme.bg 100%);
+    }
 
-        HorizontalLayout {
-            padding: 16px;
-            spacing: 16px;
+    VerticalLayout {
+        padding: 28px;
+        spacing: 18px;
+
+        VerticalLayout {
+            spacing: 4px;
 
             Text {
-                text: "Sign in with a Microsoft or Ely.by account to play Minecraft.";
+                text: root.signed-in ? "Welcome back, " + root.account-name : "Welcome to ISL";
                 color: Theme.text;
-                font-size: 14px;
-                vertical-alignment: center;
+                font-size: 24px;
+                font-weight: 800;
             }
-            VerticalLayout {
-                alignment: center;
-                PrimaryButton {
-                    text: "Sign in";
-                    clicked => {
-                        root.go-accounts();
+            Text {
+                text: "Insider Minecraft Launcher";
+                color: Theme.text-dim;
+                font-size: 13px;
+            }
+        }
+
+        if !root.signed-in: Rectangle {
+            height: 72px;
+            border-radius: Theme.radius;
+            background: Theme.surface;
+            border-width: 1px;
+            border-color: Theme.accent;
+
+            HorizontalLayout {
+                padding: 16px;
+                spacing: 16px;
+
+                Text {
+                    text: "Sign in with a Microsoft or Ely.by account to play Minecraft.";
+                    color: Theme.text;
+                    font-size: 14px;
+                    vertical-alignment: center;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    PrimaryButton {
+                        text: "Sign in";
+                        clicked => {
+                            root.go-accounts();
+                        }
                     }
                 }
             }
         }
-    }
 
-    if Prefs.show-jump-in: Text {
-        text: "Jump back in";
-        color: Theme.text;
-        font-size: 16px;
-        font-weight: 700;
-    }
+        if Prefs.show-jump-in: SectionTitle {
+            text: root.recent.length == 0 ? "JUMP BACK IN  -  NOTHING HERE YET, INSTANCES YOU PLAY SHOW UP HERE" : "JUMP BACK IN";
+        }
 
-    if Prefs.show-jump-in && root.recent.length == 0: EmptyHint {
-        text: "Nothing here yet. Instances you play will show up here.";
-    }
+        hero := ScrollView {
+            visible: Prefs.show-jump-in;
+            height: Prefs.show-jump-in ? root.capsule-art + Theme.tile-caption + 2 * root.row-margin + 12px : 0px;
+            content-width: root.recent.length * root.capsule-pitch + 200px;
+            content-height: self.height - 12px;
 
-    if Prefs.show-jump-in: ScrollView {
-        VerticalLayout {
-            spacing: 10px;
-            for item in root.recent: InstanceCard {
+            for item[index] in root.recent: InstanceTile {
+                x: index * root.capsule-pitch;
+                y: root.row-margin;
+                width: root.capsule-width;
+                art-height: root.capsule-art;
                 info: item;
+                focused: root.focus-index == index;
                 open => {
                     root.open(item.id);
                 }
@@ -112,62 +177,179 @@ export component HomePage inherits VerticalLayout {
                 stop => {
                     root.stop(item.id);
                 }
-                folder => {
-                    root.folder(item.id);
+                hover => {
+                    root.hover-item(index);
                 }
             }
-        }
-    }
-}
-
-export component LibraryPage inherits VerticalLayout {
-    in property <[InstanceRow]> instances;
-    callback play(string);
-    callback stop(string);
-    callback folder(string);
-    callback open(string);
-    callback new-instance();
-    callback import-pack();
-
-    padding: 28px;
-    spacing: 18px;
-
-    HorizontalLayout {
-        spacing: 10px;
-
-        PageHeader {
-            title: "Library";
-            subtitle: root.instances.length + " instances";
-        }
-        VerticalLayout {
-            alignment: start;
-            GhostButton {
-                text: "Import .mrpack";
+            MoreTile {
+                x: root.recent.length * root.capsule-pitch;
+                y: root.row-margin;
+                art-height: root.capsule-art;
+                text: "View more in your Library";
+                focused: root.focus-index == root.recent.length;
                 clicked => {
-                    root.import-pack();
+                    root.go-library();
+                }
+                hover => {
+                    root.hover-item(root.recent.length);
                 }
             }
         }
-        VerticalLayout {
-            alignment: start;
-            PrimaryButton {
-                text: "New instance";
+
+        SectionTitle {
+            text: "QUICK ACTIONS";
+        }
+
+        HorizontalLayout {
+            spacing: 14px;
+
+            ActionTile {
+                glyph: Icons.add;
+                title: "New instance";
+                subtitle: "Vanilla or modded";
+                focused: root.focus-index == root.hero-count;
                 clicked => {
                     root.new-instance();
                 }
+                hover => {
+                    root.hover-item(root.hero-count);
+                }
             }
+            ActionTile {
+                glyph: Icons.download;
+                title: "Import modpack";
+                subtitle: "From a .mrpack file";
+                focused: root.focus-index == root.hero-count + 1;
+                clicked => {
+                    root.import-pack();
+                }
+                hover => {
+                    root.hover-item(root.hero-count + 1);
+                }
+            }
+            ActionTile {
+                glyph: Icons.browse;
+                title: "Browse Modrinth";
+                subtitle: "Mods, packs and more";
+                focused: root.focus-index == root.hero-count + 2;
+                clicked => {
+                    root.go-browse();
+                }
+                hover => {
+                    root.hover-item(root.hero-count + 2);
+                }
+            }
+            if Prefs.show-skins: ActionTile {
+                glyph: Icons.skins;
+                title: "Skins";
+                subtitle: "Change how you look";
+                focused: root.focus-index == root.hero-count + 3;
+                clicked => {
+                    root.go-skins();
+                }
+                hover => {
+                    root.hover-item(root.hero-count + 3);
+                }
+            }
+        }
+
+        Rectangle { }
+    }
+}
+
+export component LibraryPage inherits Rectangle {
+    in property <[InstanceRow]> instances;
+    // The tile the keyboard or mouse is on.
+    in property <int> focus-index;
+    // How many tiles fit on one row, worked out by the window.
+    in property <int> columns;
+    callback play(string);
+    callback stop(string);
+    callback open(string);
+    callback new-instance();
+    callback import-pack();
+    callback hover-item(int);
+
+    property <length> margin: 14px;
+    property <length> pitch-x: Theme.tile-width + Theme.tile-gap;
+    property <length> tile-height: Theme.tile-width + Theme.tile-caption;
+    property <length> pitch-y: root.tile-height + Theme.tile-gap;
+    property <int> rows: ceil(root.instances.length / max(1, root.columns));
+    property <length> focus-top: floor(root.focus-index / max(1, root.columns)) * root.pitch-y;
+
+    changed focus-top => {
+        if (-grid.content-y > root.focus-top) {
+            grid.content-y = -root.focus-top;
+        } else if (-grid.content-y + grid.height < root.focus-top + root.tile-height + 2 * root.margin) {
+            grid.content-y = grid.height - (root.focus-top + root.tile-height + 2 * root.margin);
         }
     }
 
-    if root.instances.length == 0: EmptyHint {
-        text: "Your library is empty. Create an instance or import a modpack.";
-    }
+    VerticalLayout {
+        padding-top: 28px;
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 14px;
 
-    ScrollView {
-        VerticalLayout {
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
             spacing: 10px;
-            for item in root.instances: InstanceCard {
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 32px;
+                    width: pill-text.preferred-width + 36px;
+                    border-radius: 16px;
+                    background: Theme.surface-hover;
+
+                    pill-text := Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: "ALL INSTANCES  " + root.instances.length;
+                        color: Theme.text;
+                        font-size: 12px;
+                        font-weight: 800;
+                        letter-spacing: 1px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            Rectangle { }
+            VerticalLayout {
+                alignment: center;
+                GhostButton {
+                    text: "Import .mrpack";
+                    clicked => {
+                        root.import-pack();
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                PrimaryButton {
+                    text: "New instance";
+                    clicked => {
+                        root.new-instance();
+                    }
+                }
+            }
+        }
+
+        if root.instances.length == 0: EmptyHint {
+            text: "Your library is empty. Create an instance or import a modpack.";
+        }
+
+        grid := ScrollView {
+            content-height: root.rows * root.pitch-y + 2 * root.margin;
+
+            for item[index] in root.instances: InstanceTile {
+                x: mod(index, max(1, root.columns)) * root.pitch-x + root.margin;
+                y: floor(index / max(1, root.columns)) * root.pitch-y + root.margin;
                 info: item;
+                focused: root.focus-index == index;
                 open => {
                     root.open(item.id);
                 }
@@ -177,8 +359,8 @@ export component LibraryPage inherits VerticalLayout {
                 stop => {
                     root.stop(item.id);
                 }
-                folder => {
-                    root.folder(item.id);
+                hover => {
+                    root.hover-item(index);
                 }
             }
         }

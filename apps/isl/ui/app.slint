@@ -1,7 +1,7 @@
 import { Palette } from "std-widgets.slint";
 import { Theme, Prefs } from "theme.slint";
 import { InstanceRow, AccountRow, BrowseRow, DocBlock, ProjectInfo, VersionRow, ContentRow, LogRow, WorldRow, SkinRow, ShotRow, CapeRow } from "types.slint";
-import { NavItem } from "components.slint";
+import { TopBar, BottomBar, KeyHint, MenuPanel, PowerDialog } from "chrome.slint";
 import { HomePage, LibraryPage, BrowsePage, AccountsPage } from "pages.slint";
 import { LoginDialog } from "login-dialog.slint";
 import { CreateInstanceDialog } from "create-dialog.slint";
@@ -29,14 +29,152 @@ export component AppWindow inherits Window {
     property <ColorScheme> scheme: Prefs.theme == 1 ? ColorScheme.light : ColorScheme.dark;
     init => {
         Palette.color-scheme = root.scheme;
+        keys.focus();
     }
     changed scheme => {
         Palette.color-scheme = root.scheme;
+    }
+    changed page => {
+        root.nav-index = 0;
+        keys.focus();
     }
 
     // 0 = Home, 1 = Library, 2 = Browse, 3 = Accounts, 4 = Project, 5 = Instance,
     // 6 = Settings, 7 = Skins, 8 = Skin editor.
     in-out property <int> page: 0;
+
+    // The navigation menu and the Power list that open over the page.
+    in-out property <bool> menu-open: false;
+    in-out property <bool> power-open: false;
+    // The time shown in the top bar, kept up to date by the backend.
+    in property <string> clock: "";
+    callback exit-app();
+    callback minimize-app();
+
+    property <bool> can-go-back: root.page == 4 || root.page == 5 || root.page == 8;
+    property <string> page-title: root.page == 0 ? "Home"
+        : root.page == 1 ? "Library"
+        : root.page == 2 ? "Browse"
+        : root.page == 3 ? "Accounts"
+        : root.page == 4 ? "Project"
+        : root.page == 5 ? root.instance-info.name
+        : root.page == 6 ? "Settings"
+        : root.page == 7 ? "Skins"
+        : "Skin editor";
+
+    /// Opens one of the main pages, with the same set-up the old sidebar did.
+    function navigate(target: int) {
+        root.menu-open = false;
+        root.page = target;
+        if (target == 2 && root.browse-results.length == 0) {
+            root.browse-search("", root.browse-kind, 1);
+        }
+        if (target == 7) {
+            root.skins-open();
+        }
+    }
+
+    /// Goes from a detail page back to the list it was opened from.
+    function go-back() {
+        if (root.page == 4) {
+            root.page = 2;
+        } else if (root.page == 5) {
+            root.page = 1;
+        } else if (root.page == 8) {
+            root.page = 7;
+            root.skins-open();
+        }
+    }
+
+    // The tile (Home, Library) or menu entry the keyboard is on.
+    in-out property <int> nav-index: 0;
+    in-out property <int> menu-index: 0;
+    property <int> library-columns: max(1, floor((root.width - 72px + Theme.tile-gap) / (Theme.tile-width + Theme.tile-gap)));
+    property <int> home-hero-count: Prefs.show-jump-in ? root.recent.length + 1 : 0;
+    property <int> home-count: root.home-hero-count + (Prefs.show-skins ? 4 : 3);
+    property <int> nav-count: root.page == 0 ? root.home-count : (root.page == 1 ? root.instances.length : 0);
+    property <int> menu-count: Prefs.show-skins ? 7 : 6;
+    property <InstanceRow> focused-row: root.page == 0 ? root.recent[root.nav-index] : root.instances[root.nav-index];
+    property <bool> has-focused-row: root.page == 0
+        ? (root.home-hero-count > 0 && root.nav-index < root.recent.length)
+        : (root.page == 1 && root.nav-index < root.instances.length);
+
+    function open-instance(id: string) {
+        root.instance-tab = 0;
+        root.page = 5;
+        root.instance-open(id);
+    }
+
+    function open-menu() {
+        if (root.page == 0) {
+            root.menu-index = 0;
+        } else if (root.page == 1 || root.page == 5) {
+            root.menu-index = 1;
+        } else if (root.page == 2 || root.page == 4) {
+            root.menu-index = 2;
+        } else if (root.page == 3) {
+            root.menu-index = 3;
+        } else if (Prefs.show-skins && (root.page == 7 || root.page == 8)) {
+            root.menu-index = 4;
+        } else if (root.page == 6) {
+            root.menu-index = Prefs.show-skins ? 5 : 4;
+        } else {
+            root.menu-index = 0;
+        }
+        root.menu-open = true;
+    }
+
+    function toggle-menu() {
+        if (root.menu-open) {
+            root.menu-open = false;
+        } else {
+            root.open-menu();
+        }
+    }
+
+    /// Runs the menu entry with the given position.
+    function menu-activate(index: int) {
+        if (index <= 3) {
+            root.navigate(index);
+        } else if (Prefs.show-skins && index == 4) {
+            root.navigate(7);
+        } else if (index == (Prefs.show-skins ? 5 : 4)) {
+            root.navigate(6);
+        } else {
+            root.menu-open = false;
+            root.power-open = true;
+        }
+    }
+
+    /// Does what Enter does on the tile the keyboard is on.
+    function activate-focused() {
+        if (root.page == 1 && root.has-focused-row) {
+            root.open-instance(root.focused-row.id);
+        } else if (root.page == 0) {
+            if (root.has-focused-row) {
+                root.open-instance(root.focused-row.id);
+            } else if (root.home-hero-count > 0 && root.nav-index == root.recent.length) {
+                root.navigate(1);
+            } else if (root.nav-index - root.home-hero-count == 0) {
+                root.create-start();
+            } else if (root.nav-index - root.home-hero-count == 1) {
+                root.import-pack();
+            } else if (root.nav-index - root.home-hero-count == 2) {
+                root.navigate(2);
+            } else if (root.nav-index - root.home-hero-count == 3) {
+                root.navigate(7);
+            }
+        }
+    }
+
+    /// Starts the instance the keyboard is on, or stops it when it is running.
+    function play-focused() {
+        if (root.has-focused-row && root.focused-row.state == 0) {
+            root.play(root.focused-row.id);
+        } else if (root.has-focused-row && root.focused-row.state == 2) {
+            root.stop(root.focused-row.id);
+        }
+    }
 
     in property <[InstanceRow]> instances;
     in property <[InstanceRow]> recent;
@@ -184,358 +322,423 @@ export component AppWindow inherits Window {
     callback account-select(string);
     callback account-remove(string);
 
-    HorizontalLayout {
-        // Left navigation.
-        Rectangle {
-            width: 216px;
-            background: Theme.sidebar;
+    keys := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                if (root.power-open) {
+                    root.power-open = false;
+                } else if (root.menu-open) {
+                    root.menu-open = false;
+                } else if (root.can-go-back) {
+                    root.go-back();
+                }
+                return accept;
+            }
+            if (event.text == Key.F1) {
+                root.toggle-menu();
+                return accept;
+            }
+            if (root.power-open) {
+                return reject;
+            }
+            if (root.menu-open) {
+                if (event.text == Key.UpArrow) {
+                    root.menu-index = max(0, root.menu-index - 1);
+                    return accept;
+                }
+                if (event.text == Key.DownArrow) {
+                    root.menu-index = min(root.menu-count - 1, root.menu-index + 1);
+                    return accept;
+                }
+                if (event.text == Key.Return) {
+                    root.menu-activate(root.menu-index);
+                    return accept;
+                }
+                return reject;
+            }
+            if (root.nav-count > 0) {
+                if (event.text == Key.LeftArrow) {
+                    root.nav-index = max(0, root.nav-index - 1);
+                    return accept;
+                }
+                if (event.text == Key.RightArrow) {
+                    root.nav-index = min(root.nav-count - 1, root.nav-index + 1);
+                    return accept;
+                }
+                if (event.text == Key.UpArrow) {
+                    if (root.page == 1 && root.nav-index >= root.library-columns) {
+                        root.nav-index = root.nav-index - root.library-columns;
+                    } else if (root.page == 0 && root.home-hero-count > 0 && root.nav-index >= root.home-hero-count) {
+                        root.nav-index = 0;
+                    }
+                    return accept;
+                }
+                if (event.text == Key.DownArrow) {
+                    if (root.page == 1 && root.nav-index + root.library-columns < root.nav-count) {
+                        root.nav-index = root.nav-index + root.library-columns;
+                    } else if (root.page == 0 && root.nav-index < root.home-hero-count) {
+                        root.nav-index = root.home-hero-count;
+                    }
+                    return accept;
+                }
+                if (event.text == Key.Return) {
+                    root.activate-focused();
+                    return accept;
+                }
+                if (event.text == " ") {
+                    root.play-focused();
+                    return accept;
+                }
+            }
+            return reject;
+        }
 
+        VerticalLayout {
+            TopBar {
+                title: root.page-title;
+                clock: root.clock;
+                account-name: root.account-name;
+                signed-in: root.signed-in;
+                can-go-back: root.can-go-back;
+                back => {
+                    root.go-back();
+                }
+                search => {
+                    root.navigate(2);
+                }
+                account => {
+                    root.navigate(3);
+                }
+            }
+
+            // Page area.
             VerticalLayout {
-                padding: 14px;
-                spacing: 6px;
-
-                Text {
-                    text: "ISL";
-                    color: Theme.accent;
-                    font-size: 26px;
-                    font-weight: 900;
-                }
-                Text {
-                    text: "Insider Minecraft Launcher";
-                    color: Theme.text-dim;
-                    font-size: 11px;
-                }
                 Rectangle {
-                    height: 14px;
-                }
-
-                NavItem {
-                    text: "Home";
-                    selected: root.page == 0;
-                    clicked => {
-                        root.page = 0;
+                    if root.page == 0: HomePage {
+                        recent: root.recent;
+                        account-name: root.account-name;
+                        signed-in: root.signed-in;
+                        focus-index: root.nav-index;
+                        hero-count: root.home-hero-count;
+                        open(id) => {
+                            root.open-instance(id);
+                        }
+                        play(id) => {
+                            root.play(id);
+                        }
+                        stop(id) => {
+                            root.stop(id);
+                        }
+                        hover-item(index) => {
+                            root.nav-index = index;
+                        }
+                        go-accounts => {
+                            root.navigate(3);
+                        }
+                        go-library => {
+                            root.navigate(1);
+                        }
+                        go-browse => {
+                            root.navigate(2);
+                        }
+                        go-skins => {
+                            root.navigate(7);
+                        }
+                        new-instance => {
+                            root.create-start();
+                        }
+                        import-pack => {
+                            root.import-pack();
+                        }
                     }
-                }
-                NavItem {
-                    text: "Library";
-                    selected: root.page == 1 || root.page == 5;
-                    clicked => {
-                        root.page = 1;
+                    if root.page == 1: LibraryPage {
+                        instances: root.instances;
+                        focus-index: root.nav-index;
+                        columns: root.library-columns;
+                        new-instance => {
+                            root.create-start();
+                        }
+                        import-pack => {
+                            root.import-pack();
+                        }
+                        open(id) => {
+                            root.open-instance(id);
+                        }
+                        play(id) => {
+                            root.play(id);
+                        }
+                        stop(id) => {
+                            root.stop(id);
+                        }
+                        hover-item(index) => {
+                            root.nav-index = index;
+                        }
                     }
-                }
-                NavItem {
-                    text: "Browse";
-                    selected: root.page == 2 || root.page == 4;
-                    clicked => {
-                        root.page = 2;
-                        if (root.browse-results.length == 0) {
-                            root.browse-search("", root.browse-kind, 1);
+                    if root.page == 8: SkinEditorPage {
+                        canvas: root.editor-canvas;
+                        preview: root.editor-preview;
+                        loading: root.editor-loading;
+                        busy: root.editor-busy;
+                        can-undo: root.editor-can-undo;
+                        can-redo: root.editor-can-redo;
+                        message: root.editor-message;
+                        color <=> root.editor-color;
+                        tool <=> root.editor-tool;
+                        slim <=> root.editor-slim;
+                        pointer(x, y, phase) => {
+                            root.editor-pointer(x, y, phase, root.editor-tool, root.editor-color);
+                        }
+                        undo => {
+                            root.editor-undo();
+                        }
+                        redo => {
+                            root.editor-redo();
+                        }
+                        apply-hex(text) => {
+                            root.editor-hex(text);
+                        }
+                        slim-changed(slim) => {
+                            root.editor-slim-changed(slim);
+                        }
+                        save => {
+                            root.editor-save();
+                        }
+                        export-png => {
+                            root.editor-export();
+                        }
+                        close => {
+                            root.page = 7;
+                            root.skins-open();
+                        }
+                    }
+                    if root.page == 7: SkinsPage {
+                        skins: root.skins;
+                        capes: root.capes;
+                        busy: root.skins-busy;
+                        supported: root.skins-supported;
+                        message: root.skins-message;
+                        add-skin => {
+                            root.skin-add();
+                        }
+                        new-skin => {
+                            root.page = 8;
+                            root.editor-new();
+                        }
+                        edit(key) => {
+                            root.page = 8;
+                            root.editor-open(key);
+                        }
+                        equip-cape(id) => {
+                            root.cape-equip(id);
+                        }
+                        equip(key) => {
+                            root.skin-equip(key);
+                        }
+                        remove(key) => {
+                            root.skin-remove(key);
+                        }
+                    }
+                    if root.page == 6: SettingsPage {
+                        data-dir: root.settings-data-dir;
+                        version: root.app-version;
+                        message: root.settings-message;
+                        modrinth-user: root.modrinth-user;
+                        modrinth-step: root.modrinth-step;
+                        modrinth-error: root.modrinth-error;
+                        modrinth-sign-in => {
+                            root.modrinth-sign-in();
+                        }
+                        modrinth-cancel => {
+                            root.modrinth-cancel();
+                        }
+                        modrinth-sign-out => {
+                            root.modrinth-sign-out();
+                        }
+                        save => {
+                            root.settings-save();
+                        }
+                        open-data-folder => {
+                            root.open-data-folder();
+                        }
+                    }
+                    if root.page == 5: InstancePage {
+                        info: root.instance-info;
+                        content: root.instance-content;
+                        logs: root.instance-logs;
+                        worlds: root.instance-worlds;
+                        shots: root.instance-shots;
+                        log-text: root.instance-log-text;
+                        busy: root.instance-busy;
+                        error: root.instance-error;
+                        tab <=> root.instance-tab;
+                        back => {
+                            root.page = 1;
+                        }
+                        play => {
+                            root.play(root.instance-info.id);
+                        }
+                        stop => {
+                            root.stop(root.instance-info.id);
+                        }
+                        folder => {
+                            root.open-folder(root.instance-info.id);
+                        }
+                        toggle(path) => {
+                            root.instance-toggle(path);
+                        }
+                        remove(path) => {
+                            root.instance-remove(path);
+                        }
+                        update(path) => {
+                            root.instance-update(path);
+                        }
+                        update-all => {
+                            root.instance-update-all();
+                        }
+                        play-world(id, server) => {
+                            root.instance-play-world(id, server);
+                        }
+                        open-shot(path) => {
+                            root.instance-open-shot(path);
+                        }
+                        delete-shot(path) => {
+                            root.instance-delete-shot(path);
+                        }
+                        open-shots-folder => {
+                            root.instance-open-shots-folder();
+                        }
+                        export-pack(name, version, description) => {
+                            root.instance-export(name, version, description);
+                        }
+                        select-log(name, crash) => {
+                            root.instance-select-log(name, crash);
+                        }
+                        rename(name) => {
+                            root.instance-rename(name);
+                        }
+                        delete-instance => {
+                            root.page = 1;
+                            root.instance-delete();
+                        }
+                    }
+                    if root.page == 2: BrowsePage {
+                        kind <=> root.browse-kind;
+                        results: root.browse-results;
+                        busy: root.browse-busy;
+                        page: root.browse-page;
+                        pages: root.browse-pages;
+                        pager: root.browse-pager;
+                        search(query, kind, page) => {
+                            root.browse-search(query, kind, page);
+                        }
+                        install(id) => {
+                            root.browse-install(id);
+                        }
+                        open(id) => {
+                            root.project-tab = 0;
+                            root.page = 4;
+                            root.project-open(id);
+                        }
+                    }
+                    if root.page == 4: ProjectPage {
+                        info: root.project-info;
+                        blocks: root.project-blocks;
+                        versions: root.project-versions;
+                        loading: root.project-loading;
+                        error: root.project-error;
+                        tab <=> root.project-tab;
+                        back => {
+                            root.page = 2;
+                        }
+                        install(version) => {
+                            root.project-install(version);
+                        }
+                        link-clicked(url) => {
+                            root.open-link(url);
+                        }
+                    }
+                    if root.page == 3: AccountsPage {
+                        accounts: root.accounts;
+                        add-account => {
+                            root.login-start();
+                        }
+                        add-elyby-account => {
+                            root.ely-start();
+                        }
+                        select(id) => {
+                            root.account-select(id);
+                        }
+                        remove(id) => {
+                            root.account-remove(id);
                         }
                     }
                 }
-                NavItem {
-                    text: "Accounts";
-                    selected: root.page == 3;
-                    clicked => {
-                        root.page = 3;
-                    }
-                }
-                if Prefs.show-skins: NavItem {
-                    text: "Skins";
-                    selected: root.page == 7 || root.page == 8;
-                    clicked => {
-                        root.page = 7;
-                        root.skins-open();
-                    }
-                }
-                NavItem {
-                    text: "Settings";
-                    selected: root.page == 6;
-                    clicked => {
-                        root.page = 6;
-                    }
-                }
 
-                Rectangle { }
+            }
 
-                Text {
-                    text: root.signed-in ? root.account-name : "Not signed in";
-                    color: Theme.text;
-                    font-size: 13px;
-                    font-weight: 700;
-                    overflow: elide;
+            BottomBar {
+                status: root.starting ? "Starting launcher..." : root.status-text;
+                menu => {
+                    root.toggle-menu();
                 }
-                Text {
-                    text: "Version " + root.app-version;
-                    color: Theme.text-dim;
-                    font-size: 11px;
+                if root.menu-open && !root.power-open: KeyHint {
+                    key: "Enter";
+                    label: "SELECT";
+                }
+                if !root.menu-open && !root.power-open && root.has-focused-row: KeyHint {
+                    key: "Space";
+                    label: root.focused-row.state == 2 ? "STOP" : "PLAY";
+                }
+                if !root.menu-open && !root.power-open && root.nav-count > 0: KeyHint {
+                    key: "Enter";
+                    label: "OPEN";
+                }
+                if root.can-go-back || root.menu-open || root.power-open: KeyHint {
+                    key: "Esc";
+                    label: "BACK";
+                }
+                KeyHint {
+                    key: "F1";
+                    label: "MENU";
                 }
             }
         }
 
-        // Page area.
-        VerticalLayout {
-            Rectangle {
-                if root.page == 0: HomePage {
-                    recent: root.recent;
-                    account-name: root.account-name;
-                    signed-in: root.signed-in;
-                    open(id) => {
-                        root.instance-tab = 0;
-                        root.page = 5;
-                        root.instance-open(id);
-                    }
-                    play(id) => {
-                        root.play(id);
-                    }
-                    stop(id) => {
-                        root.stop(id);
-                    }
-                    folder(id) => {
-                        root.open-folder(id);
-                    }
-                    go-accounts => {
-                        root.page = 3;
-                    }
-                }
-                if root.page == 1: LibraryPage {
-                    instances: root.instances;
-                    new-instance => {
-                        root.create-start();
-                    }
-                    import-pack => {
-                        root.import-pack();
-                    }
-                    open(id) => {
-                        root.instance-tab = 0;
-                        root.page = 5;
-                        root.instance-open(id);
-                    }
-                    play(id) => {
-                        root.play(id);
-                    }
-                    stop(id) => {
-                        root.stop(id);
-                    }
-                    folder(id) => {
-                        root.open-folder(id);
-                    }
-                }
-                if root.page == 8: SkinEditorPage {
-                    canvas: root.editor-canvas;
-                    preview: root.editor-preview;
-                    loading: root.editor-loading;
-                    busy: root.editor-busy;
-                    can-undo: root.editor-can-undo;
-                    can-redo: root.editor-can-redo;
-                    message: root.editor-message;
-                    color <=> root.editor-color;
-                    tool <=> root.editor-tool;
-                    slim <=> root.editor-slim;
-                    pointer(x, y, phase) => {
-                        root.editor-pointer(x, y, phase, root.editor-tool, root.editor-color);
-                    }
-                    undo => {
-                        root.editor-undo();
-                    }
-                    redo => {
-                        root.editor-redo();
-                    }
-                    apply-hex(text) => {
-                        root.editor-hex(text);
-                    }
-                    slim-changed(slim) => {
-                        root.editor-slim-changed(slim);
-                    }
-                    save => {
-                        root.editor-save();
-                    }
-                    export-png => {
-                        root.editor-export();
-                    }
-                    close => {
-                        root.page = 7;
-                        root.skins-open();
-                    }
-                }
-                if root.page == 7: SkinsPage {
-                    skins: root.skins;
-                    capes: root.capes;
-                    busy: root.skins-busy;
-                    supported: root.skins-supported;
-                    message: root.skins-message;
-                    add-skin => {
-                        root.skin-add();
-                    }
-                    new-skin => {
-                        root.page = 8;
-                        root.editor-new();
-                    }
-                    edit(key) => {
-                        root.page = 8;
-                        root.editor-open(key);
-                    }
-                    equip-cape(id) => {
-                        root.cape-equip(id);
-                    }
-                    equip(key) => {
-                        root.skin-equip(key);
-                    }
-                    remove(key) => {
-                        root.skin-remove(key);
-                    }
-                }
-                if root.page == 6: SettingsPage {
-                    data-dir: root.settings-data-dir;
-                    version: root.app-version;
-                    message: root.settings-message;
-                    modrinth-user: root.modrinth-user;
-                    modrinth-step: root.modrinth-step;
-                    modrinth-error: root.modrinth-error;
-                    modrinth-sign-in => {
-                        root.modrinth-sign-in();
-                    }
-                    modrinth-cancel => {
-                        root.modrinth-cancel();
-                    }
-                    modrinth-sign-out => {
-                        root.modrinth-sign-out();
-                    }
-                    save => {
-                        root.settings-save();
-                    }
-                    open-data-folder => {
-                        root.open-data-folder();
-                    }
-                }
-                if root.page == 5: InstancePage {
-                    info: root.instance-info;
-                    content: root.instance-content;
-                    logs: root.instance-logs;
-                    worlds: root.instance-worlds;
-                    shots: root.instance-shots;
-                    log-text: root.instance-log-text;
-                    busy: root.instance-busy;
-                    error: root.instance-error;
-                    tab <=> root.instance-tab;
-                    back => {
-                        root.page = 1;
-                    }
-                    play => {
-                        root.play(root.instance-info.id);
-                    }
-                    stop => {
-                        root.stop(root.instance-info.id);
-                    }
-                    folder => {
-                        root.open-folder(root.instance-info.id);
-                    }
-                    toggle(path) => {
-                        root.instance-toggle(path);
-                    }
-                    remove(path) => {
-                        root.instance-remove(path);
-                    }
-                    update(path) => {
-                        root.instance-update(path);
-                    }
-                    update-all => {
-                        root.instance-update-all();
-                    }
-                    play-world(id, server) => {
-                        root.instance-play-world(id, server);
-                    }
-                    open-shot(path) => {
-                        root.instance-open-shot(path);
-                    }
-                    delete-shot(path) => {
-                        root.instance-delete-shot(path);
-                    }
-                    open-shots-folder => {
-                        root.instance-open-shots-folder();
-                    }
-                    export-pack(name, version, description) => {
-                        root.instance-export(name, version, description);
-                    }
-                    select-log(name, crash) => {
-                        root.instance-select-log(name, crash);
-                    }
-                    rename(name) => {
-                        root.instance-rename(name);
-                    }
-                    delete-instance => {
-                        root.page = 1;
-                        root.instance-delete();
-                    }
-                }
-                if root.page == 2: BrowsePage {
-                    kind <=> root.browse-kind;
-                    results: root.browse-results;
-                    busy: root.browse-busy;
-                    page: root.browse-page;
-                    pages: root.browse-pages;
-                    pager: root.browse-pager;
-                    search(query, kind, page) => {
-                        root.browse-search(query, kind, page);
-                    }
-                    install(id) => {
-                        root.browse-install(id);
-                    }
-                    open(id) => {
-                        root.project-tab = 0;
-                        root.page = 4;
-                        root.project-open(id);
-                    }
-                }
-                if root.page == 4: ProjectPage {
-                    info: root.project-info;
-                    blocks: root.project-blocks;
-                    versions: root.project-versions;
-                    loading: root.project-loading;
-                    error: root.project-error;
-                    tab <=> root.project-tab;
-                    back => {
-                        root.page = 2;
-                    }
-                    install(version) => {
-                        root.project-install(version);
-                    }
-                    link-clicked(url) => {
-                        root.open-link(url);
-                    }
-                }
-                if root.page == 3: AccountsPage {
-                    accounts: root.accounts;
-                    add-account => {
-                        root.login-start();
-                    }
-                    add-elyby-account => {
-                        root.ely-start();
-                    }
-                    select(id) => {
-                        root.account-select(id);
-                    }
-                    remove(id) => {
-                        root.account-remove(id);
-                    }
-                }
+        MenuPanel {
+            y: Theme.bar-height;
+            width: parent.width;
+            height: parent.height - 2 * Theme.bar-height;
+            open: root.menu-open;
+            page: root.page;
+            focus-index: root.menu-index;
+            show-skins: Prefs.show-skins;
+            account-name: root.account-name;
+            signed-in: root.signed-in;
+            version: root.app-version;
+            activate(index) => {
+                root.menu-activate(index);
             }
+            hover-item(index) => {
+                root.menu-index = index;
+            }
+            close => {
+                root.menu-open = false;
+            }
+        }
 
-            // Bottom bar for startup and error messages.
-            if root.starting || root.status-text != "": Rectangle {
-                height: 32px;
-                background: Theme.sidebar;
-
-                Text {
-                    x: 16px;
-                    width: parent.width - 32px;
-                    height: parent.height;
-                    text: root.starting ? "Starting launcher..." : root.status-text;
-                    color: Theme.text-dim;
-                    font-size: 12px;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
+        PowerDialog {
+            width: parent.width;
+            height: parent.height;
+            open: root.power-open;
+            minimize => {
+                root.power-open = false;
+                root.minimize-app();
+            }
+            exit => {
+                root.exit-app();
+            }
+            cancel => {
+                root.power-open = false;
             }
         }
     }

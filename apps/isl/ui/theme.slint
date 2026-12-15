@@ -2,7 +2,8 @@
 // affected (sidebar, Home, instance tabs...) can read it directly, and so the
 // controller can fill it and read it back without a long list of arguments.
 export global Prefs {
-    // 0 = dark, 1 = light, 2 = OLED (pure black).
+    // 0 = black (Big Picture style), 1 = light. 2 was OLED black and is still
+    // read from old settings, where it looks the same as 0.
     in-out property <int> theme: 0;
     // 0 = Home, 1 = Library: the page ISL opens on.
     in-out property <int> default-page: 0;
@@ -39,18 +40,28 @@ export global Prefs {
 }
 
 // Shared colors and sizes for every ISL screen. The colors follow the theme
-// that is picked in Settings.
+// that is picked in Settings. Dark is the Big Picture style black theme with a
+// cyan accent; light is the only other look.
 export global Theme {
     out property <int> mode: Prefs.theme;
-    out property <color> bg: root.mode == 1 ? #f4f5f7 : (root.mode == 2 ? #000000 : #14161a);
-    out property <color> sidebar: root.mode == 1 ? #ffffff : (root.mode == 2 ? #000000 : #101216);
-    out property <color> surface: root.mode == 1 ? #ffffff : (root.mode == 2 ? #0c0d10 : #1c1f24);
-    out property <color> surface-hover: root.mode == 1 ? #e8eaee : (root.mode == 2 ? #1a1c21 : #252931);
-    out property <color> border: root.mode == 1 ? #d3d6dd : (root.mode == 2 ? #23262c : #2c3038);
-    out property <color> text: root.mode == 1 ? #1a1c20 : #e8eaed;
-    out property <color> text-dim: root.mode == 1 ? #5b6270 : #9aa0aa;
-    out property <color> accent: root.mode == 1 ? #0f9f4f : #1bd96a;
-    out property <color> accent-text: root.mode == 1 ? #ffffff : #08150d;
-    out property <color> danger: root.mode == 1 ? #d62b50 : #ff496e;
+    out property <bool> light: root.mode == 1;
+    out property <color> bg: root.light ? #f1f6f7 : #000000;
+    out property <color> bar: root.light ? #ffffff : #000000;
+    out property <color> sidebar: root.light ? #ffffff : #060c0f;
+    out property <color> surface: root.light ? #ffffff : #0b1317;
+    out property <color> surface-hover: root.light ? #e3eef0 : #13202a;
+    out property <color> border: root.light ? #cfdcdf : #1a2a31;
+    out property <color> text: root.light ? #10181b : #e8f6f9;
+    out property <color> text-dim: root.light ? #54666b : #8aa4ac;
+    out property <color> accent: root.light ? #007c93 : #0097b2;
+    out property <color> accent-bright: root.light ? #0097b2 : #0cc0df;
+    out property <color> accent-text: root.light ? #ffffff : #001a20;
+    out property <color> danger: root.light ? #d62b50 : #ff496e;
+    out property <color> warn: root.light ? #b36b00 : #ffb020;
+    out property <color> overlay: root.light ? #10181bb3 : #000000cc;
     out property <length> radius: 10px;
+    out property <length> bar-height: 44px;
+    out property <length> tile-width: 176px;
+    out property <length> tile-caption: 60px;
+    out property <length> tile-gap: 16px;
 }

@@ -39,6 +39,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let window = AppWindow::new()?;
     window.set_app_version(VERSION.into());
 
+    window.on_exit_app(|| {
+        let _ = slint::quit_event_loop();
+    });
+    window.on_minimize_app({
+        let weak = window.as_weak();
+        move || {
+            if let Some(window) = weak.upgrade() {
+                slint::ComponentHandle::window(&window).set_minimized(true);
+            }
+        }
+    });
+
+    let clock = slint::Timer::default();
+    let tick = {
+        let weak = window.as_weak();
+        move || {
+            if let Some(window) = weak.upgrade() {
+                let now = chrono::Local::now().format("%-I:%M %p").to_string();
+                window.set_clock(now.into());
+            }
+        }
+    };
+    tick();
+    clock.start(
+        slint::TimerMode::Repeated,
+        std::time::Duration::from_secs(1),
+        tick,
+    );
+
     let controller =
         controller::Controller::new(runtime.handle().clone(), window.as_weak());
     controller.attach(&window);
