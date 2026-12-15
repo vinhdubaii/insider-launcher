@@ -1,6 +1,6 @@
 import { ScrollView, LineEdit, TextEdit, Switch } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { InstanceRow, ContentRow, LogRow, WorldRow } from "types.slint";
+import { InstanceRow, ContentRow, LogRow, WorldRow, ShotRow } from "types.slint";
 import { PrimaryButton, GhostButton, ProgressBar } from "components.slint";
 
 export component InstancePage inherits VerticalLayout {
@@ -8,10 +8,11 @@ export component InstancePage inherits VerticalLayout {
     in property <[ContentRow]> content;
     in property <[LogRow]> logs;
     in property <[WorldRow]> worlds;
+    in property <[ShotRow]> shots;
     in property <string> log-text;
     in property <bool> busy;
     in property <string> error;
-    // 0 = content, 1 = worlds, 2 = logs, 3 = settings.
+    // 0 = content, 1 = worlds, 2 = screenshots, 3 = logs, 4 = settings.
     in-out property <int> tab: 0;
     callback back();
     callback play();
@@ -22,12 +23,18 @@ export component InstancePage inherits VerticalLayout {
     callback update(string);
     callback update-all();
     callback play-world(string, bool);
+    callback open-shot(string);
+    callback delete-shot(string);
+    callback open-shots-folder();
+    callback export-pack(string, string, string);
     callback select-log(string, bool);
     callback rename(string);
     callback delete-instance();
 
     // Set by the first click of "Delete instance".
     property <bool> confirm-delete: false;
+    // Path of the screenshot that waits for a second click to be deleted.
+    property <string> confirm-shot: "";
 
     padding: 28px;
     spacing: 14px;
@@ -144,7 +151,7 @@ export component InstancePage inherits VerticalLayout {
         spacing: 8px;
         alignment: start;
 
-        for label[index] in ["Content", "Worlds", "Logs", "Settings"]: Rectangle {
+        for label[index] in ["Content", "Worlds", "Screenshots", "Logs", "Settings"]: Rectangle {
             height: 30px;
             min-width: 100px;
             border-radius: 15px;
@@ -267,6 +274,106 @@ export component InstancePage inherits VerticalLayout {
         }
     }
 
+    // Screenshots.
+    if root.tab == 2: VerticalLayout {
+        spacing: 10px;
+
+        HorizontalLayout {
+            alignment: start;
+            GhostButton {
+                text: "Open screenshots folder";
+                clicked => {
+                    root.open-shots-folder();
+                }
+            }
+        }
+        if !root.busy && root.shots.length == 0: Text {
+            text: "No screenshots yet. Press F2 in the game to take one.";
+            color: Theme.text-dim;
+            font-size: 13px;
+        }
+
+        ScrollView {
+            VerticalLayout {
+                spacing: 8px;
+
+                for shot in root.shots: Rectangle {
+                    height: 104px;
+                    border-radius: Theme.radius;
+                    background: Theme.surface;
+
+                    HorizontalLayout {
+                        padding: 8px;
+                        spacing: 14px;
+
+                        Rectangle {
+                            width: 160px;
+                            background: Theme.bg;
+                            border-radius: 6px;
+                            clip: true;
+
+                            if shot.has-thumb: Image {
+                                width: parent.width;
+                                height: parent.height;
+                                source: shot.thumb;
+                                image-fit: contain;
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.open-shot(shot.path);
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+
+                            Text {
+                                text: shot.name;
+                                color: Theme.text;
+                                font-size: 13px;
+                                font-weight: 700;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: shot.taken;
+                                color: Theme.text-dim;
+                                font-size: 11px;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 6px;
+                            width: 110px;
+
+                            GhostButton {
+                                text: "Open";
+                                clicked => {
+                                    root.open-shot(shot.path);
+                                }
+                            }
+                            if root.confirm-shot != shot.path: GhostButton {
+                                text: "Delete";
+                                clicked => {
+                                    root.confirm-shot = shot.path;
+                                }
+                            }
+                            if root.confirm-shot == shot.path: PrimaryButton {
+                                text: "Sure?";
+                                danger: true;
+                                clicked => {
+                                    root.confirm-shot = "";
+                                    root.delete-shot(shot.path);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Worlds.
     if root.tab == 1: VerticalLayout {
         spacing: 10px;
@@ -327,7 +434,7 @@ export component InstancePage inherits VerticalLayout {
     }
 
     // Logs.
-    if root.tab == 2: HorizontalLayout {
+    if root.tab == 3: HorizontalLayout {
         spacing: 12px;
 
         VerticalLayout {
@@ -378,7 +485,7 @@ export component InstancePage inherits VerticalLayout {
     }
 
     // Settings.
-    if root.tab == 3: VerticalLayout {
+    if root.tab == 4: VerticalLayout {
         spacing: 14px;
         alignment: start;
 
@@ -401,6 +508,50 @@ export component InstancePage inherits VerticalLayout {
                 enabled: new-name.text != "" && new-name.text != root.info.name;
                 clicked => {
                     root.rename(new-name.text);
+                }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Theme.border;
+        }
+
+        Text {
+            text: "Export as a modpack";
+            color: Theme.text;
+            font-size: 14px;
+            font-weight: 700;
+        }
+        Text {
+            text: "Makes a .mrpack file that you can share or open in any launcher that supports Modrinth modpacks.";
+            color: Theme.text-dim;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 10px;
+
+            pack-name := LineEdit {
+                text: root.info.name;
+                placeholder-text: "Modpack name";
+            }
+            pack-version := LineEdit {
+                width: 120px;
+                text: "1.0.0";
+                placeholder-text: "Version";
+            }
+        }
+        pack-description := LineEdit {
+            placeholder-text: "Description (optional)";
+        }
+        HorizontalLayout {
+            alignment: start;
+            PrimaryButton {
+                text: "Export .mrpack";
+                enabled: pack-name.text != "" && pack-version.text != "";
+                clicked => {
+                    root.export-pack(pack-name.text, pack-version.text, pack-description.text);
                 }
             }
         }

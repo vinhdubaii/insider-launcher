@@ -13,8 +13,10 @@ publish = false
 aes-gcm = { workspace = true }
 anyhow = { workspace = true }
 base64 = { workspace = true }
+bytes = { workspace = true }
 chrono = { workspace = true }
 hkdf = { workspace = true }
+image = { workspace = true, features = ["jpeg", "png"] }
 minecraft-meta-manifest = { workspace = true }
 open = { workspace = true }
 p256 = { workspace = true, features = ["ecdh"] }

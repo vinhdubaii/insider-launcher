@@ -10,6 +10,7 @@ mod format;
 mod login;
 mod markdown;
 mod modrinth_auth;
+mod skins;
 mod view;
 
 slint::include_modules!();

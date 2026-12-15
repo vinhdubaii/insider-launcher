@@ -1,0 +1,143 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { SkinRow } from "types.slint";
+import { PrimaryButton, GhostButton } from "components.slint";
+
+export component SkinsPage inherits VerticalLayout {
+    in property <[SkinRow]> skins;
+    in property <bool> busy;
+    // True when the active account is a Microsoft account.
+    in property <bool> supported;
+    in property <string> message;
+    callback add-skin();
+    callback equip(string);
+    callback remove(string);
+
+    padding: 28px;
+    spacing: 14px;
+
+    HorizontalLayout {
+        spacing: 16px;
+
+        VerticalLayout {
+            spacing: 4px;
+            Text {
+                text: "Skins";
+                color: Theme.text;
+                font-size: 24px;
+                font-weight: 800;
+            }
+            Text {
+                text: "The look of your Minecraft character";
+                color: Theme.text-dim;
+                font-size: 13px;
+            }
+        }
+        VerticalLayout {
+            alignment: start;
+            PrimaryButton {
+                text: "Add skin";
+                enabled: root.supported && !root.busy;
+                clicked => {
+                    root.add-skin();
+                }
+            }
+        }
+    }
+
+    if !root.supported: Text {
+        text: "Skins can only be changed for Microsoft accounts. Sign in with Microsoft on the Accounts page and make it the default account.";
+        color: Theme.text-dim;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+    if root.busy: Text {
+        text: "Loading...";
+        color: Theme.text-dim;
+        font-size: 13px;
+    }
+    if root.message != "": Text {
+        text: root.message;
+        color: Theme.text-dim;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+
+    ScrollView {
+        VerticalLayout {
+            spacing: 10px;
+
+            for skin in root.skins: Rectangle {
+                height: 160px;
+                border-radius: Theme.radius;
+                background: Theme.surface;
+                border-width: skin.equipped ? 1px : 0px;
+                border-color: Theme.accent;
+
+                HorizontalLayout {
+                    padding: 12px;
+                    spacing: 18px;
+
+                    Rectangle {
+                        width: 68px;
+                        height: 136px;
+                        background: Theme.bg;
+                        border-radius: 8px;
+
+                        if skin.has-preview: Image {
+                            width: parent.width;
+                            height: parent.height;
+                            source: skin.preview;
+                            image-fit: contain;
+                            image-rendering: pixelated;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+
+                        Text {
+                            text: skin.name;
+                            color: Theme.text;
+                            font-size: 16px;
+                            font-weight: 700;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: skin.detail + (skin.custom ? "  •  added by you" : "");
+                            color: Theme.text-dim;
+                            font-size: 12px;
+                        }
+                        if skin.equipped: Text {
+                            text: "Equipped";
+                            color: Theme.accent;
+                            font-size: 12px;
+                            font-weight: 700;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 8px;
+                        width: 110px;
+
+                        if !skin.equipped: PrimaryButton {
+                            text: "Equip";
+                            enabled: root.supported && !root.busy;
+                            clicked => {
+                                root.equip(skin.key);
+                            }
+                        }
+                        if skin.custom: GhostButton {
+                            text: "Remove";
+                            clicked => {
+                                root.remove(skin.key);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

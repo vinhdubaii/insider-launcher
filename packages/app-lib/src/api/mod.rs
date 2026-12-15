@@ -33,6 +33,7 @@ pub mod data {
         InstanceLaunchOverridesPatch, InstanceLink, InstanceMetadata,
         InstanceSyncedOption, InstanceSyncedOptions, InstanceTabVisibility,
         JavaVersion, LinkedModpackInfo, MemorySettings, MinecraftLoginFlow,
+        MinecraftSkinVariant,
         ModLoader, ModrinthCredentials, OnboardingChecklist, Organization,
         OwnerType, ProcessMetadata, Project, ProjectType, ProjectV3,
         SandboxMode, SandboxOverrides, SandboxSettings, SearchResult,

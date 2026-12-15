@@ -17,12 +17,14 @@ use slint::{ModelRc, SharedString, VecModel, Weak};
 use theseus::install::{InstallJobSnapshot, InstallJobStatus};
 use theseus::instance::InstallProjectWithDependenciesRequest;
 use theseus::logs::LogType;
+use theseus::minecraft_skins::{Skin, SkinSource};
 use theseus::pack::install_from::CreatePackLocation;
 use theseus::server_address::ServerAddress;
 use theseus::worlds::{SingleplayerGameMode, WorldDetails};
 use theseus::prelude::{
     AccountType, ContentItem, ContentType, EditInstance, ElyByLogin,
-    InstanceLink, InstanceMetadata, MinecraftLoginFlow, ModLoader,
+    InstanceLink, InstanceMetadata, MinecraftLoginFlow, MinecraftSkinVariant,
+    ModLoader,
     ProjectType, ResolutionPreferences, instance, minecraft_auth, process,
 };
 use theseus::{
@@ -30,16 +32,18 @@ use theseus::{
 };
 use tokio::runtime::Handle;
 use tokio::sync::broadcast::Receiver;
-use tokio::sync::oneshot;
+use tokio::sync::{Semaphore, oneshot};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use crate::markdown::{self, Block};
 use crate::modrinth_auth::{self, AuthSeal};
+use crate::skins;
 use crate::view::{
-    self, AccountData, BrowseData, ContentData, DocData, InstanceData,
-    InstancePage, LogData, ProjectData, Snapshot, VersionData, WorldData,
+    self, AccountData, Bitmap, BrowseData, ContentData, DocData, InstanceData,
+    InstancePage, LogData, ProjectData, ShotData, SkinData, SkinsPage,
+    Snapshot, VersionData, WorldData,
 };
 use crate::{APP_ID, AppWindow, VERSION, format, login};
 
@@ -150,6 +154,24 @@ struct ProjectState {
     latest_version: Option<String>,
 }
 
+/// A skin of the signed-in account, with the original for equipping it.
+#[derive(Clone, Debug)]
+struct SkinItem {
+    skin: Skin,
+    /// Identifies the skin on the page, built from its texture and model.
+    key: String,
+    name: String,
+    slim: bool,
+    custom: bool,
+    equipped: bool,
+}
+
+/// A skin picture the user picked, waiting for the model to be chosen.
+#[derive(Clone, Debug)]
+struct PendingSkin {
+    bytes: Vec<u8>,
+}
+
 /// Everything the UI shows, guarded by one mutex.
 #[derive(Default)]
 struct Data {
@@ -173,9 +195,16 @@ struct Data {
     instance_content: Vec<ContentData>,
     instance_logs: Vec<LogData>,
     instance_worlds: Vec<WorldData>,
+    instance_shots: Vec<ShotData>,
     log_text: String,
     instance_busy: bool,
     instance_error: String,
+    skins: Vec<SkinItem>,
+    /// Finished previews by `SkinItem::key`.
+    skin_previews: HashMap<String, Arc<Bitmap>>,
+    skins_busy: bool,
+    skins_message: String,
+    pending_skin: Option<PendingSkin>,
 }
 
 impl Data {
@@ -329,6 +358,48 @@ impl Controller {
         window.on_instance_play_world(move |id, server| {
             this.instance_play_world(id.to_string(), server);
         });
+
+        let this = self.clone();
+        window.on_instance_open_shot(move |path| {
+            this.instance_open_shot(path.to_string());
+        });
+
+        let this = self.clone();
+        window.on_instance_delete_shot(move |path| {
+            this.instance_delete_shot(path.to_string());
+        });
+
+        let this = self.clone();
+        window.on_instance_open_shots_folder(move || {
+            this.instance_open_shots_folder();
+        });
+
+        let this = self.clone();
+        window.on_instance_export(move |name, version, description| {
+            this.instance_export(
+                name.to_string(),
+                version.to_string(),
+                description.to_string(),
+            );
+        });
+
+        let this = self.clone();
+        window.on_skins_open(move || this.skins_open());
+
+        let this = self.clone();
+        window.on_skin_add(move || this.skin_add());
+
+        let this = self.clone();
+        window.on_skin_add_submit(move |slim| this.skin_add_submit(slim));
+
+        let this = self.clone();
+        window.on_skin_add_cancel(move || this.skin_add_cancel());
+
+        let this = self.clone();
+        window.on_skin_equip(move |key| this.skin_equip(key.to_string()));
+
+        let this = self.clone();
+        window.on_skin_remove(move |key| this.skin_remove(key.to_string()));
 
         let this = self.clone();
         window.on_instance_select_log(move |name, crash| {
@@ -505,6 +576,28 @@ impl Controller {
             recent,
             accounts: data.accounts.clone(),
             browse,
+            skins: SkinsPage {
+                supported: active
+                    .is_some_and(|account| account.provider == "Microsoft"),
+                busy: data.skins_busy,
+                message: data.skins_message.clone(),
+                items: data
+                    .skins
+                    .iter()
+                    .map(|item| SkinData {
+                        key: item.key.clone(),
+                        name: item.name.clone(),
+                        detail: if item.slim {
+                            "Slim model".to_string()
+                        } else {
+                            "Classic model".to_string()
+                        },
+                        equipped: item.equipped,
+                        custom: item.custom,
+                        preview: data.skin_previews.get(&item.key).cloned(),
+                    })
+                    .collect(),
+            },
             project: data.project.view.clone(),
             instance_page: InstancePage {
                 info: data
@@ -517,6 +610,7 @@ impl Controller {
                 content: data.instance_content.clone(),
                 logs: data.instance_logs.clone(),
                 worlds: data.instance_worlds.clone(),
+                shots: data.instance_shots.clone(),
                 log_text: data.log_text.clone(),
                 busy: data.instance_busy,
                 error: data.instance_error.clone(),
@@ -1331,6 +1425,7 @@ impl Controller {
             data.instance_content.clear();
             data.instance_logs.clear();
             data.instance_worlds.clear();
+            data.instance_shots.clear();
             data.log_text.clear();
             data.instance_error.clear();
             data.instance_busy = true;
@@ -1341,6 +1436,7 @@ impl Controller {
         self.rt.spawn(async move {
             this.reload_content(&id).await;
             this.reload_worlds(&id).await;
+            this.reload_shots(&id).await;
             this.reload_logs(&id).await;
             this.data().instance_busy = false;
             this.render();
@@ -1505,6 +1601,452 @@ impl Controller {
                 this.set_status(format!("{failed} of {total} updates failed."));
             }
             this.reload_content(&id).await;
+        });
+    }
+
+    // ------------------------------------------------------- screenshots
+
+    /// The folder where the game saves screenshots of an instance.
+    async fn screenshots_dir(id: &str) -> Option<PathBuf> {
+        let base = instance::get_full_path(id).await.ok()?;
+        Some(base.join("screenshots"))
+    }
+
+    async fn reload_shots(&self, id: &str) {
+        let Some(dir) = Self::screenshots_dir(id).await else {
+            return;
+        };
+
+        let shots = list_screenshots(&dir);
+        let paths: Vec<String> =
+            shots.iter().map(|shot| shot.path.clone()).collect();
+        if self.is_current(id) {
+            self.data().instance_shots = shots;
+        }
+        self.render();
+
+        // Decoding big screenshots is heavy, so only a few at a time.
+        let permits = Arc::new(Semaphore::new(3));
+        let mut tasks = JoinSet::new();
+        for path in paths {
+            let this = self.clone();
+            let id = id.to_string();
+            let permits = permits.clone();
+            tasks.spawn(async move {
+                let Ok(_permit) = permits.acquire().await else {
+                    return;
+                };
+                if !this.is_current(&id) {
+                    return;
+                }
+
+                let file = PathBuf::from(&path);
+                let thumb =
+                    tokio::task::spawn_blocking(move || make_thumbnail(&file))
+                        .await
+                        .ok()
+                        .flatten();
+                let Some(thumb) = thumb else {
+                    return;
+                };
+
+                {
+                    let mut data = this.data();
+                    if let Some(shot) = data
+                        .instance_shots
+                        .iter_mut()
+                        .find(|shot| shot.path == path)
+                    {
+                        shot.thumb = Some(Arc::new(thumb));
+                    }
+                }
+                this.render();
+            });
+        }
+        while tasks.join_next().await.is_some() {}
+    }
+
+    /// Makes sure `path` is a screenshot of the open instance, never any
+    /// other file on the computer.
+    async fn checked_screenshot(&self, path: &str) -> Option<PathBuf> {
+        let id = self.current_id()?;
+        let dir = std::fs::canonicalize(Self::screenshots_dir(&id).await?).ok()?;
+        let file = std::fs::canonicalize(path).ok()?;
+        (file.starts_with(&dir) && file.is_file()).then_some(file)
+    }
+
+    fn instance_open_shot(&self, path: String) {
+        let this = self.clone();
+        self.rt.spawn(async move {
+            let Some(file) = this.checked_screenshot(&path).await else {
+                return;
+            };
+            if let Err(error) = open::that_detached(&file) {
+                this.set_instance_error(format!(
+                    "Could not open the screenshot: {error}"
+                ));
+            }
+        });
+    }
+
+    fn instance_delete_shot(&self, path: String) {
+        let this = self.clone();
+        self.rt.spawn(async move {
+            let Some(file) = this.checked_screenshot(&path).await else {
+                return;
+            };
+            if let Err(error) = std::fs::remove_file(&file) {
+                this.set_instance_error(format!(
+                    "Could not delete the screenshot: {error}"
+                ));
+                return;
+            }
+            if let Some(id) = this.current_id() {
+                this.reload_shots(&id).await;
+            }
+        });
+    }
+
+    fn instance_open_shots_folder(&self) {
+        let Some(id) = self.current_id() else {
+            return;
+        };
+        let this = self.clone();
+        self.rt.spawn(async move {
+            let Some(dir) = Self::screenshots_dir(&id).await else {
+                return;
+            };
+            // The game creates the folder with the first screenshot.
+            let _ = std::fs::create_dir_all(&dir);
+            if let Err(error) = open::that_detached(&dir) {
+                this.set_status(format!("Could not open the folder: {error}"));
+            }
+        });
+    }
+
+    // ------------------------------------------------------------- export
+
+    /// Saves the instance as a `.mrpack` file.
+    fn instance_export(&self, name: String, version: String, description: String) {
+        let Some(id) = self.current_id() else {
+            return;
+        };
+
+        let this = self.clone();
+        self.rt.spawn(async move {
+            let candidates =
+                match instance::get_pack_export_candidates(&id).await {
+                    Ok(candidates) => candidates,
+                    Err(error) => {
+                        this.set_instance_error(format!(
+                            "Could not look at the files to export: {error}"
+                        ));
+                        return;
+                    }
+                };
+            // What the Modrinth app ticks by default is what gets exported.
+            let (included, excluded): (Vec<_>, Vec<_>) = candidates
+                .iter()
+                .partition(|candidate| candidate.default_selected);
+            let included: Vec<String> = included
+                .iter()
+                .map(|candidate| candidate.path.as_str().to_string())
+                .collect();
+            let excluded: Vec<String> = excluded
+                .iter()
+                .map(|candidate| candidate.path.as_str().to_string())
+                .collect();
+
+            let file_name = format!(
+                "{}-{}.mrpack",
+                format::file_name_part(&name),
+                format::file_name_part(&version)
+            );
+            let picked = rfd::AsyncFileDialog::new()
+                .set_title("Export modpack")
+                .set_file_name(file_name)
+                .add_filter("Modrinth modpack", &["mrpack"])
+                .save_file()
+                .await;
+            let Some(file) = picked else {
+                return;
+            };
+            let path = file.path().with_extension("mrpack");
+
+            this.set_status("Exporting the modpack...");
+            let description = description.trim();
+            let result = instance::export_mrpack(
+                &id,
+                path.clone(),
+                included,
+                excluded,
+                Some(version.trim().to_string()),
+                (!description.is_empty()).then(|| description.to_string()),
+                Some(name.trim().to_string()),
+            )
+            .await;
+
+            match result {
+                Ok(()) => {
+                    this.set_status(format!("Exported to {}", path.display()));
+                }
+                Err(error) => {
+                    tracing::warn!("Could not export: {error}");
+                    this.set_status(format!("Could not export: {error}"));
+                }
+            }
+        });
+    }
+
+    // -------------------------------------------------------------- skins
+
+    fn set_skins_message(&self, message: impl Into<String>) {
+        self.data().skins_message = message.into();
+        self.render();
+    }
+
+    fn skins_open(&self) {
+        let this = self.clone();
+        self.rt.spawn(async move {
+            this.reload_skins().await;
+        });
+    }
+
+    async fn reload_skins(&self) {
+        let supported = {
+            let mut data = self.data();
+            data.skins_message.clear();
+            let active = data
+                .accounts
+                .iter()
+                .find(|account| account.active)
+                .or_else(|| data.accounts.first());
+            let supported =
+                active.is_some_and(|account| account.provider == "Microsoft");
+            data.skins_busy = supported;
+            supported
+        };
+        self.render();
+        if !supported {
+            return;
+        }
+
+        match theseus::minecraft_skins::get_available_skins().await {
+            Ok(list) => {
+                let items: Vec<SkinItem> = list
+                    .into_iter()
+                    .map(|skin| {
+                        let slim =
+                            matches!(skin.variant, MinecraftSkinVariant::Slim);
+                        SkinItem {
+                            key: format!("{}:{slim}", skin.texture_key),
+                            name: skin
+                                .name
+                                .as_deref()
+                                .unwrap_or("Skin")
+                                .to_string(),
+                            slim,
+                            custom: matches!(skin.source, SkinSource::Custom),
+                            equipped: skin.is_equipped,
+                            skin,
+                        }
+                    })
+                    .collect();
+                {
+                    let mut data = self.data();
+                    data.skins = items;
+                    data.skins_busy = false;
+                }
+                self.render();
+                self.load_skin_previews().await;
+            }
+            Err(error) => {
+                tracing::warn!("Could not load the skins: {error}");
+                self.data().skins_busy = false;
+                self.set_skins_message(format!(
+                    "Could not load your skins: {error}"
+                ));
+            }
+        }
+    }
+
+    /// Draws a preview for every skin that does not have one yet.
+    async fn load_skin_previews(&self) {
+        let targets: Vec<(String, String, bool)> = {
+            let data = self.data();
+            data.skins
+                .iter()
+                .filter(|item| !data.skin_previews.contains_key(&item.key))
+                .map(|item| {
+                    (item.key.clone(), item.skin.texture.to_string(), item.slim)
+                })
+                .collect()
+        };
+
+        let mut tasks = JoinSet::new();
+        for (key, texture, slim) in targets {
+            let this = self.clone();
+            tasks.spawn(async move {
+                let Some(bytes) = fetch_texture(&this.http, &texture).await
+                else {
+                    return;
+                };
+                let preview = tokio::task::spawn_blocking(move || {
+                    make_skin_preview(&bytes, slim)
+                })
+                .await
+                .ok()
+                .flatten();
+                let Some(preview) = preview else {
+                    return;
+                };
+
+                this.data().skin_previews.insert(key, Arc::new(preview));
+                this.render();
+            });
+        }
+        while tasks.join_next().await.is_some() {}
+    }
+
+    fn skin_by_key(&self, key: &str) -> Option<Skin> {
+        self.data()
+            .skins
+            .iter()
+            .find(|item| item.key == key)
+            .map(|item| item.skin.clone())
+    }
+
+    fn skin_equip(&self, key: String) {
+        let Some(skin) = self.skin_by_key(&key) else {
+            return;
+        };
+        let this = self.clone();
+        self.rt.spawn(async move {
+            this.data().skins_busy = true;
+            this.render();
+
+            match theseus::minecraft_skins::equip_skin(skin).await {
+                Ok(()) => this.data().skins_message.clear(),
+                Err(error) => {
+                    tracing::warn!("Could not equip the skin: {error}");
+                    this.data().skins_message =
+                        format!("Could not equip the skin: {error}");
+                }
+            }
+            this.reload_skins().await;
+        });
+    }
+
+    fn skin_remove(&self, key: String) {
+        let Some(skin) = self.skin_by_key(&key) else {
+            return;
+        };
+        let this = self.clone();
+        self.rt.spawn(async move {
+            match theseus::minecraft_skins::remove_custom_skin(skin).await {
+                Ok(()) => this.data().skins_message.clear(),
+                Err(error) => {
+                    tracing::warn!("Could not remove the skin: {error}");
+                    this.data().skins_message =
+                        format!("Could not remove the skin: {error}");
+                }
+            }
+            this.reload_skins().await;
+        });
+    }
+
+    fn set_add_skin(&self, open: bool, error: &str, busy: bool) {
+        let error = error.to_string();
+        let _ = self.ui.upgrade_in_event_loop(move |ui| {
+            ui.set_add_skin_open(open);
+            ui.set_add_skin_error(error.into());
+            ui.set_add_skin_busy(busy);
+        });
+    }
+
+    /// Asks for a skin picture, then asks which model it is for.
+    fn skin_add(&self) {
+        let this = self.clone();
+        self.rt.spawn(async move {
+            let picked = rfd::AsyncFileDialog::new()
+                .set_title("Pick a skin")
+                .add_filter("Skin picture", &["png"])
+                .pick_file()
+                .await;
+            let Some(file) = picked else {
+                return;
+            };
+
+            let bytes = match std::fs::read(file.path()) {
+                Ok(bytes) if bytes.len() <= 1024 * 1024 => bytes,
+                Ok(_) => {
+                    this.set_skins_message("That picture is too big for a skin.");
+                    return;
+                }
+                Err(error) => {
+                    this.set_skins_message(format!("Could not read it: {error}"));
+                    return;
+                }
+            };
+            let Some(slim) = guess_slim(&bytes) else {
+                this.set_skins_message(
+                    "A skin must be a 64x64 (or 64x32) PNG picture.",
+                );
+                return;
+            };
+
+            this.data().pending_skin = Some(PendingSkin { bytes });
+            let name = file.file_name();
+            let _ = this.ui.upgrade_in_event_loop(move |ui| {
+                ui.set_add_skin_name(name.into());
+                ui.set_add_skin_slim(slim);
+            });
+            this.set_add_skin(true, "", false);
+        });
+    }
+
+    fn skin_add_cancel(&self) {
+        self.data().pending_skin = None;
+        self.set_add_skin(false, "", false);
+    }
+
+    fn skin_add_submit(&self, slim: bool) {
+        let pending = self.data().pending_skin.clone();
+        let Some(pending) = pending else {
+            return;
+        };
+
+        self.set_add_skin(true, "", true);
+        let this = self.clone();
+        self.rt.spawn(async move {
+            let variant = if slim {
+                MinecraftSkinVariant::Slim
+            } else {
+                MinecraftSkinVariant::Classic
+            };
+            let result = theseus::minecraft_skins::add_and_equip_custom_skin(
+                bytes::Bytes::from(pending.bytes),
+                variant,
+                None,
+            )
+            .await;
+
+            match result {
+                Ok(_) => {
+                    this.data().pending_skin = None;
+                    this.set_add_skin(false, "", false);
+                    this.reload_skins().await;
+                }
+                Err(error) => {
+                    tracing::warn!("Could not add the skin: {error}");
+                    // Keep the picture so the user can try again.
+                    this.set_add_skin(
+                        true,
+                        &format!("Could not add the skin: {error}"),
+                        false,
+                    );
+                }
+            }
         });
     }
 
@@ -2321,5 +2863,104 @@ fn world_row(world: &theseus::worlds::World) -> WorldData {
             server: true,
             locked: false,
         },
+    }
+}
+
+/// The picture files in a screenshots folder, newest first.
+fn list_screenshots(dir: &Path) -> Vec<ShotData> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+
+    let mut files: Vec<(PathBuf, std::time::SystemTime)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+            if !matches!(extension.as_str(), "png" | "jpg" | "jpeg") {
+                return None;
+            }
+            let modified = entry.metadata().ok()?.modified().ok()?;
+            Some((path, modified))
+        })
+        .collect();
+    files.sort_by_key(|(_, modified)| std::cmp::Reverse(*modified));
+    files.truncate(60);
+
+    files
+        .into_iter()
+        .map(|(path, modified)| ShotData {
+            name: path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            taken: DateTime::<chrono::Local>::from(modified)
+                .format("%Y-%m-%d %H:%M")
+                .to_string(),
+            path: path.display().to_string(),
+            thumb: None,
+        })
+        .collect()
+}
+
+/// A small copy of a screenshot, for the list.
+fn make_thumbnail(path: &Path) -> Option<Bitmap> {
+    let thumb = image::open(path).ok()?.thumbnail(320, 180).to_rgba8();
+    let (width, height) = thumb.dimensions();
+    Some(Bitmap {
+        width,
+        height,
+        rgba: thumb.into_raw(),
+    })
+}
+
+/// Reads a skin picture and tells whether it was made for the slim model.
+/// `None` when the picture is not a valid skin.
+fn guess_slim(bytes: &[u8]) -> Option<bool> {
+    let picture = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let (width, height) = picture.dimensions();
+    let valid = width == 64 && (height == 32 || height == 64);
+    valid.then(|| skins::is_slim(picture.as_raw(), width, height))
+}
+
+/// Draws the standing figure of a skin picture.
+fn make_skin_preview(bytes: &[u8], slim: bool) -> Option<Bitmap> {
+    let picture = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let (width, height) = picture.dimensions();
+    let rgba = skins::preview(picture.as_raw(), width, height, slim)?;
+    Some(Bitmap {
+        width: skins::PREVIEW_WIDTH,
+        height: skins::PREVIEW_HEIGHT,
+        rgba,
+    })
+}
+
+/// Gets the bytes of a skin texture, from a data address or from Mojang.
+async fn fetch_texture(http: &reqwest::Client, address: &str) -> Option<Vec<u8>> {
+    let parsed = url::Url::parse(address).ok()?;
+
+    match parsed.scheme() {
+        "data" => skins::decode_data_url(address),
+        "https" | "http" => {
+            // Mojang hands out plain http addresses for textures, the same
+            // server also speaks https.
+            if parsed.host_str() != Some("textures.minecraft.net") {
+                return None;
+            }
+            let secure = address.replacen("http://", "https://", 1);
+
+            let bytes = http
+                .get(secure)
+                .send()
+                .await
+                .ok()?
+                .error_for_status()
+                .ok()?
+                .bytes()
+                .await
+                .ok()?;
+            (bytes.len() <= 1024 * 1024).then(|| bytes.to_vec())
+        }
+        _ => None,
     }
 }

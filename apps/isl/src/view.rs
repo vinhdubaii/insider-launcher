@@ -7,11 +7,15 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use slint::{Image, ModelRc, StyledText, VecModel};
+use std::sync::Arc;
+
+use slint::{
+    Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, StyledText, VecModel,
+};
 
 use crate::{
     AccountRow, AppWindow, BrowseRow, ContentRow, DocBlock, InstanceRow, LogRow,
-    ProjectInfo, VersionRow, WorldRow, format,
+    ProjectInfo, ShotRow, SkinRow, VersionRow, WorldRow, format,
 };
 
 /// An instance row that can travel between threads.
@@ -110,6 +114,53 @@ pub struct WorldData {
     pub locked: bool,
 }
 
+/// A small picture as raw RGBA bytes.
+#[derive(Debug)]
+pub struct Bitmap {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl Bitmap {
+    fn to_image(&self) -> Image {
+        Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+            &self.rgba,
+            self.width,
+            self.height,
+        ))
+    }
+}
+
+/// A screenshot of an instance.
+#[derive(Clone, Debug)]
+pub struct ShotData {
+    pub path: String,
+    pub name: String,
+    pub taken: String,
+    pub thumb: Option<Arc<Bitmap>>,
+}
+
+/// A skin of the signed-in account.
+#[derive(Clone, Debug)]
+pub struct SkinData {
+    pub key: String,
+    pub name: String,
+    pub detail: String,
+    pub equipped: bool,
+    pub custom: bool,
+    pub preview: Option<Arc<Bitmap>>,
+}
+
+/// The skins page.
+#[derive(Debug, Default)]
+pub struct SkinsPage {
+    pub supported: bool,
+    pub busy: bool,
+    pub message: String,
+    pub items: Vec<SkinData>,
+}
+
 #[derive(Clone, Debug)]
 pub struct LogData {
     pub name: String,
@@ -123,6 +174,7 @@ pub struct InstancePage {
     pub content: Vec<ContentData>,
     pub logs: Vec<LogData>,
     pub worlds: Vec<WorldData>,
+    pub shots: Vec<ShotData>,
     pub log_text: String,
     pub busy: bool,
     pub error: String,
@@ -137,6 +189,7 @@ pub struct Snapshot {
     pub browse: Vec<BrowseData>,
     pub project: ProjectData,
     pub instance_page: InstancePage,
+    pub skins: SkinsPage,
     pub account_name: String,
     pub signed_in: bool,
 }
@@ -290,12 +343,51 @@ fn apply_instance_page(ui: &AppWindow, page: InstancePage) {
         .collect();
     ui.set_instance_worlds(ModelRc::new(VecModel::from(worlds)));
 
+    let shots: Vec<ShotRow> = page
+        .shots
+        .into_iter()
+        .map(|shot| {
+            let thumb = shot.thumb.as_deref().map(Bitmap::to_image);
+            ShotRow {
+                path: shot.path.into(),
+                name: shot.name.into(),
+                taken: shot.taken.into(),
+                has_thumb: thumb.is_some(),
+                thumb: thumb.unwrap_or_default(),
+            }
+        })
+        .collect();
+    ui.set_instance_shots(ModelRc::new(VecModel::from(shots)));
+
     // Setting the same big text again would reset the scroll position.
     if ui.get_instance_log_text() != page.log_text.as_str() {
         ui.set_instance_log_text(page.log_text.into());
     }
     ui.set_instance_busy(page.busy);
     ui.set_instance_error(page.error.into());
+}
+
+fn apply_skins(ui: &AppWindow, page: SkinsPage) {
+    let skins: Vec<SkinRow> = page
+        .items
+        .into_iter()
+        .map(|skin| {
+            let preview = skin.preview.as_deref().map(Bitmap::to_image);
+            SkinRow {
+                key: skin.key.into(),
+                name: skin.name.into(),
+                detail: skin.detail.into(),
+                equipped: skin.equipped,
+                custom: skin.custom,
+                has_preview: preview.is_some(),
+                preview: preview.unwrap_or_default(),
+            }
+        })
+        .collect();
+    ui.set_skins(ModelRc::new(VecModel::from(skins)));
+    ui.set_skins_supported(page.supported);
+    ui.set_skins_busy(page.busy);
+    ui.set_skins_message(page.message.into());
 }
 
 fn rows_model(rows: Vec<InstanceData>) -> ModelRc<InstanceRow> {
@@ -326,6 +418,7 @@ pub fn apply(ui: &AppWindow, snapshot: Snapshot) {
 
     apply_project(ui, snapshot.project);
     apply_instance_page(ui, snapshot.instance_page);
+    apply_skins(ui, snapshot.skins);
 
     ui.set_account_name(snapshot.account_name.into());
     ui.set_signed_in(snapshot.signed_in);

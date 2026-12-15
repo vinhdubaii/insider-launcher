@@ -71,6 +71,31 @@ pub fn tail(text: &str, max_bytes: usize) -> &str {
     &text[start..]
 }
 
+/// Makes text safe to use in a file name: characters that Windows or Linux
+/// do not allow become `_`.
+pub fn file_name_part(text: &str) -> String {
+    const FORBIDDEN: &str = "/\\:*?\"<>|";
+
+    let cleaned: String = text
+        .trim()
+        .chars()
+        .map(|c| {
+            if FORBIDDEN.contains(c) || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim_matches(|c| c == '.' || c == ' ');
+
+    if cleaned.is_empty() {
+        "modpack".to_string()
+    } else {
+        cleaned.to_string()
+    }
+}
+
 /// The project type name Modrinth uses for each tab of the Browse page:
 /// 0 = mods, 1 = modpacks, 2 = resource packs, 3 = shaders.
 pub fn project_type(kind: i32) -> &'static str {
@@ -142,6 +167,14 @@ mod tests {
         assert_eq!(tail("hello world", 5), "world");
         // "é" takes two bytes, cutting inside it must move forward.
         assert_eq!(tail("aéb", 2), "b");
+    }
+
+    #[test]
+    fn file_name_part_removes_forbidden_characters() {
+        assert_eq!(file_name_part("My: pack?"), "My_ pack_");
+        assert_eq!(file_name_part("a/b\\c"), "a_b_c");
+        assert_eq!(file_name_part("  .. "), "modpack");
+        assert_eq!(file_name_part("Plain name"), "Plain name");
     }
 
     #[test]

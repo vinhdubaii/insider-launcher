@@ -1,0 +1,90 @@
+import { ComboBox } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { PrimaryButton, GhostButton } from "components.slint";
+
+// Asks which model a skin picture is made for.
+export component AddSkinDialog inherits Rectangle {
+    in property <bool> open;
+    // File name of the picture that was picked.
+    in property <string> file-name;
+    // True when the picture looks like it was made for the slim model.
+    in property <bool> slim-guess;
+    in property <string> error;
+    in property <bool> busy;
+    callback submit(bool);
+    callback cancel();
+
+    visible: root.open;
+    background: #000000b0;
+
+    // Swallow clicks so the page below cannot be used while the dialog is open.
+    TouchArea { }
+
+    if root.open: Rectangle {
+        width: min(480px, parent.width - 40px);
+        height: dialog-content.preferred-height + 48px;
+        border-radius: 14px;
+        background: Theme.surface;
+        border-width: 1px;
+        border-color: Theme.border;
+
+        dialog-content := VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+
+            Text {
+                text: "Add skin";
+                color: Theme.text;
+                font-size: 20px;
+                font-weight: 800;
+            }
+            Text {
+                text: root.file-name;
+                color: Theme.text-dim;
+                font-size: 13px;
+                overflow: elide;
+            }
+            Text {
+                text: "Player model";
+                color: Theme.text-dim;
+                font-size: 12px;
+            }
+            model := ComboBox {
+                model: ["Classic (4 pixel arms)", "Slim (3 pixel arms)"];
+                current-index: root.slim-guess ? 1 : 0;
+                enabled: !root.busy;
+            }
+            Text {
+                text: "The skin is saved and equipped on your Minecraft account.";
+                color: Theme.text-dim;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+            if root.error != "": Text {
+                text: root.error;
+                color: Theme.danger;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: end;
+
+                GhostButton {
+                    text: "Cancel";
+                    clicked => {
+                        root.cancel();
+                    }
+                }
+                PrimaryButton {
+                    text: root.busy ? "Adding..." : "Add and equip";
+                    enabled: !root.busy;
+                    clicked => {
+                        root.submit(model.current-index == 1);
+                    }
+                }
+            }
+        }
+    }
+}

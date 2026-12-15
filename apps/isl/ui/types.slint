@@ -115,3 +115,25 @@ export struct WorldRow {
     // The world is open in a running game.
     locked: bool,
 }
+
+// One skin of the signed-in Minecraft account.
+export struct SkinRow {
+    key: string,
+    name: string,
+    // "Classic model" or "Slim model".
+    detail: string,
+    equipped: bool,
+    // Added by the user, so it can be removed.
+    custom: bool,
+    preview: image,
+    has-preview: bool,
+}
+
+// One screenshot of an instance.
+export struct ShotRow {
+    path: string,
+    name: string,
+    taken: string,
+    thumb: image,
+    has-thumb: bool,
+}

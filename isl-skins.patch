@@ -1,0 +1,1988 @@
+From 2577e777a8f0bff14be99296972b0bd992a03b2c Mon Sep 17 00:00:00 2001
+From: ISL <isl@example.invalid>
+Date: Tue, 15 Dec 2026 04:45:16 +0000
+Subject: [PATCH] feat(isl): skins, screenshots and modpack export
+
+---
+ Cargo.lock                        |   2 +
+ apps/isl/Cargo.toml               |   2 +
+ apps/isl/src/controller.rs        | 649 +++++++++++++++++++++++++++++-
+ apps/isl/src/format.rs            |  33 ++
+ apps/isl/src/main.rs              |   1 +
+ apps/isl/src/skins.rs             | 290 +++++++++++++
+ apps/isl/src/view.rs              |  97 ++++-
+ apps/isl/ui/add-skin-dialog.slint |  90 +++++
+ apps/isl/ui/app.slint             |  82 +++-
+ apps/isl/ui/instance-page.slint   | 161 +++++++-
+ apps/isl/ui/skins-page.slint      | 143 +++++++
+ apps/isl/ui/types.slint           |  22 +
+ packages/app-lib/src/api/mod.rs   |   1 +
+ 13 files changed, 1559 insertions(+), 14 deletions(-)
+ create mode 100644 apps/isl/src/skins.rs
+ create mode 100644 apps/isl/ui/add-skin-dialog.slint
+ create mode 100644 apps/isl/ui/skins-page.slint
+
+diff --git a/Cargo.lock b/Cargo.lock
+index bcde56a..86781a4 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -7704,8 +7704,10 @@ dependencies = [
+  "aes-gcm 0.11.1",
+  "anyhow",
+  "base64 0.23.1",
++ "bytes",
+  "chrono",
+  "hkdf",
++ "image",
+  "minecraft-meta-manifest",
+  "open",
+  "p256",
+diff --git a/apps/isl/Cargo.toml b/apps/isl/Cargo.toml
+index fb0af15..7a7a66e 100644
+--- a/apps/isl/Cargo.toml
++++ b/apps/isl/Cargo.toml
+@@ -13,8 +13,10 @@ publish = false
+ aes-gcm = { workspace = true }
+ anyhow = { workspace = true }
+ base64 = { workspace = true }
++bytes = { workspace = true }
+ chrono = { workspace = true }
+ hkdf = { workspace = true }
++image = { workspace = true, features = ["jpeg", "png"] }
+ minecraft-meta-manifest = { workspace = true }
+ open = { workspace = true }
+ p256 = { workspace = true, features = ["ecdh"] }
+diff --git a/apps/isl/src/controller.rs b/apps/isl/src/controller.rs
+index e49f39a..a06c8ee 100644
+--- a/apps/isl/src/controller.rs
++++ b/apps/isl/src/controller.rs
+@@ -17,12 +17,14 @@ use slint::{ModelRc, SharedString, VecModel, Weak};
+ use theseus::install::{InstallJobSnapshot, InstallJobStatus};
+ use theseus::instance::InstallProjectWithDependenciesRequest;
+ use theseus::logs::LogType;
++use theseus::minecraft_skins::{Skin, SkinSource};
+ use theseus::pack::install_from::CreatePackLocation;
+ use theseus::server_address::ServerAddress;
+ use theseus::worlds::{SingleplayerGameMode, WorldDetails};
+ use theseus::prelude::{
+     AccountType, ContentItem, ContentType, EditInstance, ElyByLogin,
+-    InstanceLink, InstanceMetadata, MinecraftLoginFlow, ModLoader,
++    InstanceLink, InstanceMetadata, MinecraftLoginFlow, MinecraftSkinVariant,
++    ModLoader,
+     ProjectType, ResolutionPreferences, instance, minecraft_auth, process,
+ };
+ use theseus::{
+@@ -30,16 +32,18 @@ use theseus::{
+ };
+ use tokio::runtime::Handle;
+ use tokio::sync::broadcast::Receiver;
+-use tokio::sync::oneshot;
++use tokio::sync::{Semaphore, oneshot};
+ use tokio::sync::broadcast::error::RecvError;
+ use tokio::task::JoinSet;
+ use uuid::Uuid;
+ 
+ use crate::markdown::{self, Block};
+ use crate::modrinth_auth::{self, AuthSeal};
++use crate::skins;
+ use crate::view::{
+-    self, AccountData, BrowseData, ContentData, DocData, InstanceData,
+-    InstancePage, LogData, ProjectData, Snapshot, VersionData, WorldData,
++    self, AccountData, Bitmap, BrowseData, ContentData, DocData, InstanceData,
++    InstancePage, LogData, ProjectData, ShotData, SkinData, SkinsPage,
++    Snapshot, VersionData, WorldData,
+ };
+ use crate::{APP_ID, AppWindow, VERSION, format, login};
+ 
+@@ -150,6 +154,24 @@ struct ProjectState {
+     latest_version: Option<String>,
+ }
+ 
++/// A skin of the signed-in account, with the original for equipping it.
++#[derive(Clone, Debug)]
++struct SkinItem {
++    skin: Skin,
++    /// Identifies the skin on the page, built from its texture and model.
++    key: String,
++    name: String,
++    slim: bool,
++    custom: bool,
++    equipped: bool,
++}
++
++/// A skin picture the user picked, waiting for the model to be chosen.
++#[derive(Clone, Debug)]
++struct PendingSkin {
++    bytes: Vec<u8>,
++}
++
+ /// Everything the UI shows, guarded by one mutex.
+ #[derive(Default)]
+ struct Data {
+@@ -173,9 +195,16 @@ struct Data {
+     instance_content: Vec<ContentData>,
+     instance_logs: Vec<LogData>,
+     instance_worlds: Vec<WorldData>,
++    instance_shots: Vec<ShotData>,
+     log_text: String,
+     instance_busy: bool,
+     instance_error: String,
++    skins: Vec<SkinItem>,
++    /// Finished previews by `SkinItem::key`.
++    skin_previews: HashMap<String, Arc<Bitmap>>,
++    skins_busy: bool,
++    skins_message: String,
++    pending_skin: Option<PendingSkin>,
+ }
+ 
+ impl Data {
+@@ -330,6 +359,48 @@ impl Controller {
+             this.instance_play_world(id.to_string(), server);
+         });
+ 
++        let this = self.clone();
++        window.on_instance_open_shot(move |path| {
++            this.instance_open_shot(path.to_string());
++        });
++
++        let this = self.clone();
++        window.on_instance_delete_shot(move |path| {
++            this.instance_delete_shot(path.to_string());
++        });
++
++        let this = self.clone();
++        window.on_instance_open_shots_folder(move || {
++            this.instance_open_shots_folder();
++        });
++
++        let this = self.clone();
++        window.on_instance_export(move |name, version, description| {
++            this.instance_export(
++                name.to_string(),
++                version.to_string(),
++                description.to_string(),
++            );
++        });
++
++        let this = self.clone();
++        window.on_skins_open(move || this.skins_open());
++
++        let this = self.clone();
++        window.on_skin_add(move || this.skin_add());
++
++        let this = self.clone();
++        window.on_skin_add_submit(move |slim| this.skin_add_submit(slim));
++
++        let this = self.clone();
++        window.on_skin_add_cancel(move || this.skin_add_cancel());
++
++        let this = self.clone();
++        window.on_skin_equip(move |key| this.skin_equip(key.to_string()));
++
++        let this = self.clone();
++        window.on_skin_remove(move |key| this.skin_remove(key.to_string()));
++
+         let this = self.clone();
+         window.on_instance_select_log(move |name, crash| {
+             this.instance_select_log(name.to_string(), crash);
+@@ -505,6 +576,28 @@ impl Controller {
+             recent,
+             accounts: data.accounts.clone(),
+             browse,
++            skins: SkinsPage {
++                supported: active
++                    .is_some_and(|account| account.provider == "Microsoft"),
++                busy: data.skins_busy,
++                message: data.skins_message.clone(),
++                items: data
++                    .skins
++                    .iter()
++                    .map(|item| SkinData {
++                        key: item.key.clone(),
++                        name: item.name.clone(),
++                        detail: if item.slim {
++                            "Slim model".to_string()
++                        } else {
++                            "Classic model".to_string()
++                        },
++                        equipped: item.equipped,
++                        custom: item.custom,
++                        preview: data.skin_previews.get(&item.key).cloned(),
++                    })
++                    .collect(),
++            },
+             project: data.project.view.clone(),
+             instance_page: InstancePage {
+                 info: data
+@@ -517,6 +610,7 @@ impl Controller {
+                 content: data.instance_content.clone(),
+                 logs: data.instance_logs.clone(),
+                 worlds: data.instance_worlds.clone(),
++                shots: data.instance_shots.clone(),
+                 log_text: data.log_text.clone(),
+                 busy: data.instance_busy,
+                 error: data.instance_error.clone(),
+@@ -1331,6 +1425,7 @@ impl Controller {
+             data.instance_content.clear();
+             data.instance_logs.clear();
+             data.instance_worlds.clear();
++            data.instance_shots.clear();
+             data.log_text.clear();
+             data.instance_error.clear();
+             data.instance_busy = true;
+@@ -1341,6 +1436,7 @@ impl Controller {
+         self.rt.spawn(async move {
+             this.reload_content(&id).await;
+             this.reload_worlds(&id).await;
++            this.reload_shots(&id).await;
+             this.reload_logs(&id).await;
+             this.data().instance_busy = false;
+             this.render();
+@@ -1508,6 +1604,452 @@ impl Controller {
+         });
+     }
+ 
++    // ------------------------------------------------------- screenshots
++
++    /// The folder where the game saves screenshots of an instance.
++    async fn screenshots_dir(id: &str) -> Option<PathBuf> {
++        let base = instance::get_full_path(id).await.ok()?;
++        Some(base.join("screenshots"))
++    }
++
++    async fn reload_shots(&self, id: &str) {
++        let Some(dir) = Self::screenshots_dir(id).await else {
++            return;
++        };
++
++        let shots = list_screenshots(&dir);
++        let paths: Vec<String> =
++            shots.iter().map(|shot| shot.path.clone()).collect();
++        if self.is_current(id) {
++            self.data().instance_shots = shots;
++        }
++        self.render();
++
++        // Decoding big screenshots is heavy, so only a few at a time.
++        let permits = Arc::new(Semaphore::new(3));
++        let mut tasks = JoinSet::new();
++        for path in paths {
++            let this = self.clone();
++            let id = id.to_string();
++            let permits = permits.clone();
++            tasks.spawn(async move {
++                let Ok(_permit) = permits.acquire().await else {
++                    return;
++                };
++                if !this.is_current(&id) {
++                    return;
++                }
++
++                let file = PathBuf::from(&path);
++                let thumb =
++                    tokio::task::spawn_blocking(move || make_thumbnail(&file))
++                        .await
++                        .ok()
++                        .flatten();
++                let Some(thumb) = thumb else {
++                    return;
++                };
++
++                {
++                    let mut data = this.data();
++                    if let Some(shot) = data
++                        .instance_shots
++                        .iter_mut()
++                        .find(|shot| shot.path == path)
++                    {
++                        shot.thumb = Some(Arc::new(thumb));
++                    }
++                }
++                this.render();
++            });
++        }
++        while tasks.join_next().await.is_some() {}
++    }
++
++    /// Makes sure `path` is a screenshot of the open instance, never any
++    /// other file on the computer.
++    async fn checked_screenshot(&self, path: &str) -> Option<PathBuf> {
++        let id = self.current_id()?;
++        let dir = std::fs::canonicalize(Self::screenshots_dir(&id).await?).ok()?;
++        let file = std::fs::canonicalize(path).ok()?;
++        (file.starts_with(&dir) && file.is_file()).then_some(file)
++    }
++
++    fn instance_open_shot(&self, path: String) {
++        let this = self.clone();
++        self.rt.spawn(async move {
++            let Some(file) = this.checked_screenshot(&path).await else {
++                return;
++            };
++            if let Err(error) = open::that_detached(&file) {
++                this.set_instance_error(format!(
++                    "Could not open the screenshot: {error}"
++                ));
++            }
++        });
++    }
++
++    fn instance_delete_shot(&self, path: String) {
++        let this = self.clone();
++        self.rt.spawn(async move {
++            let Some(file) = this.checked_screenshot(&path).await else {
++                return;
++            };
++            if let Err(error) = std::fs::remove_file(&file) {
++                this.set_instance_error(format!(
++                    "Could not delete the screenshot: {error}"
++                ));
++                return;
++            }
++            if let Some(id) = this.current_id() {
++                this.reload_shots(&id).await;
++            }
++        });
++    }
++
++    fn instance_open_shots_folder(&self) {
++        let Some(id) = self.current_id() else {
++            return;
++        };
++        let this = self.clone();
++        self.rt.spawn(async move {
++            let Some(dir) = Self::screenshots_dir(&id).await else {
++                return;
++            };
++            // The game creates the folder with the first screenshot.
++            let _ = std::fs::create_dir_all(&dir);
++            if let Err(error) = open::that_detached(&dir) {
++                this.set_status(format!("Could not open the folder: {error}"));
++            }
++        });
++    }
++
++    // ------------------------------------------------------------- export
++
++    /// Saves the instance as a `.mrpack` file.
++    fn instance_export(&self, name: String, version: String, description: String) {
++        let Some(id) = self.current_id() else {
++            return;
++        };
++
++        let this = self.clone();
++        self.rt.spawn(async move {
++            let candidates =
++                match instance::get_pack_export_candidates(&id).await {
++                    Ok(candidates) => candidates,
++                    Err(error) => {
++                        this.set_instance_error(format!(
++                            "Could not look at the files to export: {error}"
++                        ));
++                        return;
++                    }
++                };
++            // What the Modrinth app ticks by default is what gets exported.
++            let (included, excluded): (Vec<_>, Vec<_>) = candidates
++                .iter()
++                .partition(|candidate| candidate.default_selected);
++            let included: Vec<String> = included
++                .iter()
++                .map(|candidate| candidate.path.as_str().to_string())
++                .collect();
++            let excluded: Vec<String> = excluded
++                .iter()
++                .map(|candidate| candidate.path.as_str().to_string())
++                .collect();
++
++            let file_name = format!(
++                "{}-{}.mrpack",
++                format::file_name_part(&name),
++                format::file_name_part(&version)
++            );
++            let picked = rfd::AsyncFileDialog::new()
++                .set_title("Export modpack")
++                .set_file_name(file_name)
++                .add_filter("Modrinth modpack", &["mrpack"])
++                .save_file()
++                .await;
++            let Some(file) = picked else {
++                return;
++            };
++            let path = file.path().with_extension("mrpack");
++
++            this.set_status("Exporting the modpack...");
++            let description = description.trim();
++            let result = instance::export_mrpack(
++                &id,
++                path.clone(),
++                included,
++                excluded,
++                Some(version.trim().to_string()),
++                (!description.is_empty()).then(|| description.to_string()),
++                Some(name.trim().to_string()),
++            )
++            .await;
++
++            match result {
++                Ok(()) => {
++                    this.set_status(format!("Exported to {}", path.display()));
++                }
++                Err(error) => {
++                    tracing::warn!("Could not export: {error}");
++                    this.set_status(format!("Could not export: {error}"));
++                }
++            }
++        });
++    }
++
++    // -------------------------------------------------------------- skins
++
++    fn set_skins_message(&self, message: impl Into<String>) {
++        self.data().skins_message = message.into();
++        self.render();
++    }
++
++    fn skins_open(&self) {
++        let this = self.clone();
++        self.rt.spawn(async move {
++            this.reload_skins().await;
++        });
++    }
++
++    async fn reload_skins(&self) {
++        let supported = {
++            let mut data = self.data();
++            data.skins_message.clear();
++            let active = data
++                .accounts
++                .iter()
++                .find(|account| account.active)
++                .or_else(|| data.accounts.first());
++            let supported =
++                active.is_some_and(|account| account.provider == "Microsoft");
++            data.skins_busy = supported;
++            supported
++        };
++        self.render();
++        if !supported {
++            return;
++        }
++
++        match theseus::minecraft_skins::get_available_skins().await {
++            Ok(list) => {
++                let items: Vec<SkinItem> = list
++                    .into_iter()
++                    .map(|skin| {
++                        let slim =
++                            matches!(skin.variant, MinecraftSkinVariant::Slim);
++                        SkinItem {
++                            key: format!("{}:{slim}", skin.texture_key),
++                            name: skin
++                                .name
++                                .as_deref()
++                                .unwrap_or("Skin")
++                                .to_string(),
++                            slim,
++                            custom: matches!(skin.source, SkinSource::Custom),
++                            equipped: skin.is_equipped,
++                            skin,
++                        }
++                    })
++                    .collect();
++                {
++                    let mut data = self.data();
++                    data.skins = items;
++                    data.skins_busy = false;
++                }
++                self.render();
++                self.load_skin_previews().await;
++            }
++            Err(error) => {
++                tracing::warn!("Could not load the skins: {error}");
++                self.data().skins_busy = false;
++                self.set_skins_message(format!(
++                    "Could not load your skins: {error}"
++                ));
++            }
++        }
++    }
++
++    /// Draws a preview for every skin that does not have one yet.
++    async fn load_skin_previews(&self) {
++        let targets: Vec<(String, String, bool)> = {
++            let data = self.data();
++            data.skins
++                .iter()
++                .filter(|item| !data.skin_previews.contains_key(&item.key))
++                .map(|item| {
++                    (item.key.clone(), item.skin.texture.to_string(), item.slim)
++                })
++                .collect()
++        };
++
++        let mut tasks = JoinSet::new();
++        for (key, texture, slim) in targets {
++            let this = self.clone();
++            tasks.spawn(async move {
++                let Some(bytes) = fetch_texture(&this.http, &texture).await
++                else {
++                    return;
++                };
++                let preview = tokio::task::spawn_blocking(move || {
++                    make_skin_preview(&bytes, slim)
++                })
++                .await
++                .ok()
++                .flatten();
++                let Some(preview) = preview else {
++                    return;
++                };
++
++                this.data().skin_previews.insert(key, Arc::new(preview));
++                this.render();
++            });
++        }
++        while tasks.join_next().await.is_some() {}
++    }
++
++    fn skin_by_key(&self, key: &str) -> Option<Skin> {
++        self.data()
++            .skins
++            .iter()
++            .find(|item| item.key == key)
++            .map(|item| item.skin.clone())
++    }
++
++    fn skin_equip(&self, key: String) {
++        let Some(skin) = self.skin_by_key(&key) else {
++            return;
++        };
++        let this = self.clone();
++        self.rt.spawn(async move {
++            this.data().skins_busy = true;
++            this.render();
++
++            match theseus::minecraft_skins::equip_skin(skin).await {
++                Ok(()) => this.data().skins_message.clear(),
++                Err(error) => {
++                    tracing::warn!("Could not equip the skin: {error}");
++                    this.data().skins_message =
++                        format!("Could not equip the skin: {error}");
++                }
++            }
++            this.reload_skins().await;
++        });
++    }
++
++    fn skin_remove(&self, key: String) {
++        let Some(skin) = self.skin_by_key(&key) else {
++            return;
++        };
++        let this = self.clone();
++        self.rt.spawn(async move {
++            match theseus::minecraft_skins::remove_custom_skin(skin).await {
++                Ok(()) => this.data().skins_message.clear(),
++                Err(error) => {
++                    tracing::warn!("Could not remove the skin: {error}");
++                    this.data().skins_message =
++                        format!("Could not remove the skin: {error}");
++                }
++            }
++            this.reload_skins().await;
++        });
++    }
++
++    fn set_add_skin(&self, open: bool, error: &str, busy: bool) {
++        let error = error.to_string();
++        let _ = self.ui.upgrade_in_event_loop(move |ui| {
++            ui.set_add_skin_open(open);
++            ui.set_add_skin_error(error.into());
++            ui.set_add_skin_busy(busy);
++        });
++    }
++
++    /// Asks for a skin picture, then asks which model it is for.
++    fn skin_add(&self) {
++        let this = self.clone();
++        self.rt.spawn(async move {
++            let picked = rfd::AsyncFileDialog::new()
++                .set_title("Pick a skin")
++                .add_filter("Skin picture", &["png"])
++                .pick_file()
++                .await;
++            let Some(file) = picked else {
++                return;
++            };
++
++            let bytes = match std::fs::read(file.path()) {
++                Ok(bytes) if bytes.len() <= 1024 * 1024 => bytes,
++                Ok(_) => {
++                    this.set_skins_message("That picture is too big for a skin.");
++                    return;
++                }
++                Err(error) => {
++                    this.set_skins_message(format!("Could not read it: {error}"));
++                    return;
++                }
++            };
++            let Some(slim) = guess_slim(&bytes) else {
++                this.set_skins_message(
++                    "A skin must be a 64x64 (or 64x32) PNG picture.",
++                );
++                return;
++            };
++
++            this.data().pending_skin = Some(PendingSkin { bytes });
++            let name = file.file_name();
++            let _ = this.ui.upgrade_in_event_loop(move |ui| {
++                ui.set_add_skin_name(name.into());
++                ui.set_add_skin_slim(slim);
++            });
++            this.set_add_skin(true, "", false);
++        });
++    }
++
++    fn skin_add_cancel(&self) {
++        self.data().pending_skin = None;
++        self.set_add_skin(false, "", false);
++    }
++
++    fn skin_add_submit(&self, slim: bool) {
++        let pending = self.data().pending_skin.clone();
++        let Some(pending) = pending else {
++            return;
++        };
++
++        self.set_add_skin(true, "", true);
++        let this = self.clone();
++        self.rt.spawn(async move {
++            let variant = if slim {
++                MinecraftSkinVariant::Slim
++            } else {
++                MinecraftSkinVariant::Classic
++            };
++            let result = theseus::minecraft_skins::add_and_equip_custom_skin(
++                bytes::Bytes::from(pending.bytes),
++                variant,
++                None,
++            )
++            .await;
++
++            match result {
++                Ok(_) => {
++                    this.data().pending_skin = None;
++                    this.set_add_skin(false, "", false);
++                    this.reload_skins().await;
++                }
++                Err(error) => {
++                    tracing::warn!("Could not add the skin: {error}");
++                    // Keep the picture so the user can try again.
++                    this.set_add_skin(
++                        true,
++                        &format!("Could not add the skin: {error}"),
++                        false,
++                    );
++                }
++            }
++        });
++    }
++
+     fn instance_select_log(&self, name: String, crash: bool) {
+         let Some(id) = self.current_id() else {
+             return;
+@@ -2323,3 +2865,102 @@ fn world_row(world: &theseus::worlds::World) -> WorldData {
+         },
+     }
+ }
++
++/// The picture files in a screenshots folder, newest first.
++fn list_screenshots(dir: &Path) -> Vec<ShotData> {
++    let Ok(entries) = std::fs::read_dir(dir) else {
++        return Vec::new();
++    };
++
++    let mut files: Vec<(PathBuf, std::time::SystemTime)> = entries
++        .filter_map(Result::ok)
++        .filter_map(|entry| {
++            let path = entry.path();
++            let extension = path.extension()?.to_str()?.to_ascii_lowercase();
++            if !matches!(extension.as_str(), "png" | "jpg" | "jpeg") {
++                return None;
++            }
++            let modified = entry.metadata().ok()?.modified().ok()?;
++            Some((path, modified))
++        })
++        .collect();
++    files.sort_by_key(|(_, modified)| std::cmp::Reverse(*modified));
++    files.truncate(60);
++
++    files
++        .into_iter()
++        .map(|(path, modified)| ShotData {
++            name: path
++                .file_name()
++                .map(|name| name.to_string_lossy().into_owned())
++                .unwrap_or_default(),
++            taken: DateTime::<chrono::Local>::from(modified)
++                .format("%Y-%m-%d %H:%M")
++                .to_string(),
++            path: path.display().to_string(),
++            thumb: None,
++        })
++        .collect()
++}
++
++/// A small copy of a screenshot, for the list.
++fn make_thumbnail(path: &Path) -> Option<Bitmap> {
++    let thumb = image::open(path).ok()?.thumbnail(320, 180).to_rgba8();
++    let (width, height) = thumb.dimensions();
++    Some(Bitmap {
++        width,
++        height,
++        rgba: thumb.into_raw(),
++    })
++}
++
++/// Reads a skin picture and tells whether it was made for the slim model.
++/// `None` when the picture is not a valid skin.
++fn guess_slim(bytes: &[u8]) -> Option<bool> {
++    let picture = image::load_from_memory(bytes).ok()?.to_rgba8();
++    let (width, height) = picture.dimensions();
++    let valid = width == 64 && (height == 32 || height == 64);
++    valid.then(|| skins::is_slim(picture.as_raw(), width, height))
++}
++
++/// Draws the standing figure of a skin picture.
++fn make_skin_preview(bytes: &[u8], slim: bool) -> Option<Bitmap> {
++    let picture = image::load_from_memory(bytes).ok()?.to_rgba8();
++    let (width, height) = picture.dimensions();
++    let rgba = skins::preview(picture.as_raw(), width, height, slim)?;
++    Some(Bitmap {
++        width: skins::PREVIEW_WIDTH,
++        height: skins::PREVIEW_HEIGHT,
++        rgba,
++    })
++}
++
++/// Gets the bytes of a skin texture, from a data address or from Mojang.
++async fn fetch_texture(http: &reqwest::Client, address: &str) -> Option<Vec<u8>> {
++    let parsed = url::Url::parse(address).ok()?;
++
++    match parsed.scheme() {
++        "data" => skins::decode_data_url(address),
++        "https" | "http" => {
++            // Mojang hands out plain http addresses for textures, the same
++            // server also speaks https.
++            if parsed.host_str() != Some("textures.minecraft.net") {
++                return None;
++            }
++            let secure = address.replacen("http://", "https://", 1);
++
++            let bytes = http
++                .get(secure)
++                .send()
++                .await
++                .ok()?
++                .error_for_status()
++                .ok()?
++                .bytes()
++                .await
++                .ok()?;
++            (bytes.len() <= 1024 * 1024).then(|| bytes.to_vec())
++        }
++        _ => None,
++    }
++}
+diff --git a/apps/isl/src/format.rs b/apps/isl/src/format.rs
+index 363ee20..7279335 100644
+--- a/apps/isl/src/format.rs
++++ b/apps/isl/src/format.rs
+@@ -71,6 +71,31 @@ pub fn tail(text: &str, max_bytes: usize) -> &str {
+     &text[start..]
+ }
+ 
++/// Makes text safe to use in a file name: characters that Windows or Linux
++/// do not allow become `_`.
++pub fn file_name_part(text: &str) -> String {
++    const FORBIDDEN: &str = "/\\:*?\"<>|";
++
++    let cleaned: String = text
++        .trim()
++        .chars()
++        .map(|c| {
++            if FORBIDDEN.contains(c) || c.is_control() {
++                '_'
++            } else {
++                c
++            }
++        })
++        .collect();
++    let cleaned = cleaned.trim_matches(|c| c == '.' || c == ' ');
++
++    if cleaned.is_empty() {
++        "modpack".to_string()
++    } else {
++        cleaned.to_string()
++    }
++}
++
+ /// The project type name Modrinth uses for each tab of the Browse page:
+ /// 0 = mods, 1 = modpacks, 2 = resource packs, 3 = shaders.
+ pub fn project_type(kind: i32) -> &'static str {
+@@ -144,6 +169,14 @@ mod tests {
+         assert_eq!(tail("aéb", 2), "b");
+     }
+ 
++    #[test]
++    fn file_name_part_removes_forbidden_characters() {
++        assert_eq!(file_name_part("My: pack?"), "My_ pack_");
++        assert_eq!(file_name_part("a/b\\c"), "a_b_c");
++        assert_eq!(file_name_part("  .. "), "modpack");
++        assert_eq!(file_name_part("Plain name"), "Plain name");
++    }
++
+     #[test]
+     fn capitalize_and_initial() {
+         assert_eq!(capitalize("fabric"), "Fabric");
+diff --git a/apps/isl/src/main.rs b/apps/isl/src/main.rs
+index 1244eed..eeb51fd 100644
+--- a/apps/isl/src/main.rs
++++ b/apps/isl/src/main.rs
+@@ -10,6 +10,7 @@ mod format;
+ mod login;
+ mod markdown;
+ mod modrinth_auth;
++mod skins;
+ mod view;
+ 
+ slint::include_modules!();
+diff --git a/apps/isl/src/skins.rs b/apps/isl/src/skins.rs
+new file mode 100644
+index 0000000..d0ea591
+--- /dev/null
++++ b/apps/isl/src/skins.rs
+@@ -0,0 +1,290 @@
++//! Helpers for Minecraft skin pictures.
++//!
++//! A skin is a 64x64 (or old 64x32) picture where each body part sits at a
++//! fixed place. `preview` cuts the front of every part out and puts them
++//! together into a small standing figure.
++
++use base64::Engine;
++use base64::engine::general_purpose::STANDARD;
++
++/// Size of one skin pixel in the preview.
++pub const SCALE: u32 = 8;
++/// Preview size in pixels. The figure is 16 skin pixels wide and 32 tall.
++pub const PREVIEW_WIDTH: u32 = 16 * SCALE;
++pub const PREVIEW_HEIGHT: u32 = 32 * SCALE;
++
++const FIGURE_WIDTH: usize = 16;
++const FIGURE_HEIGHT: usize = 32;
++
++/// A picture as raw RGBA bytes, row by row.
++struct Texture<'a> {
++    rgba: &'a [u8],
++    width: usize,
++    height: usize,
++}
++
++impl Texture<'_> {
++    fn pixel(&self, x: usize, y: usize) -> [u8; 4] {
++        let at = (y * self.width + x) * 4;
++        [
++            self.rgba[at],
++            self.rgba[at + 1],
++            self.rgba[at + 2],
++            self.rgba[at + 3],
++        ]
++    }
++
++    /// Skins have a 64 pixel width and either 32 or 64 pixels of height.
++    fn is_valid(&self) -> bool {
++        self.width == 64
++            && (self.height == 32 || self.height == 64)
++            && self.rgba.len() == self.width * self.height * 4
++    }
++
++    /// The 64x64 format has its own left arm and leg, the old one does not.
++    fn is_modern(&self) -> bool {
++        self.height == 64
++    }
++}
++
++/// Where a part comes from in the skin and where it goes in the figure.
++struct Part {
++    from: (usize, usize),
++    size: (usize, usize),
++    to: (usize, usize),
++    flip: bool,
++}
++
++/// Slim skins have 3 pixel wide arms. Their last arm column is left empty.
++pub fn is_slim(rgba: &[u8], width: u32, height: u32) -> bool {
++    let texture = Texture {
++        rgba,
++        width: width as usize,
++        height: height as usize,
++    };
++    if !texture.is_valid() || !texture.is_modern() {
++        return false;
++    }
++    (20..32).all(|y| texture.pixel(55, y)[3] == 0)
++}
++
++/// Draws the front of the skin as a standing figure, `SCALE` times bigger.
++/// Returns RGBA bytes of `PREVIEW_WIDTH` x `PREVIEW_HEIGHT`, or `None` when
++/// the picture is not a skin.
++pub fn preview(rgba: &[u8], width: u32, height: u32, slim: bool) -> Option<Vec<u8>> {
++    let texture = Texture {
++        rgba,
++        width: width as usize,
++        height: height as usize,
++    };
++    if !texture.is_valid() {
++        return None;
++    }
++
++    let arm = if slim { 3 } else { 4 };
++    let mut figure = vec![[0u8; 4]; FIGURE_WIDTH * FIGURE_HEIGHT];
++
++    // The base layer first, the overlay layer (hat, jacket, sleeves, pants)
++    // on top of it.
++    for overlay in [false, true] {
++        let top = |base: usize, over: usize| if overlay { over } else { base };
++
++        // Head and body.
++        draw(&mut figure, &texture, &Part { from: (top(8, 40), 8), size: (8, 8), to: (4, 0), flip: false });
++        draw(&mut figure, &texture, &Part { from: (20, top(20, 36)), size: (8, 12), to: (4, 8), flip: false });
++
++        // The arm on the left of the picture is the skin's right arm.
++        draw(&mut figure, &texture, &Part { from: (44, top(20, 36)), size: (arm, 12), to: (4 - arm, 8), flip: false });
++        // Right leg.
++        draw(&mut figure, &texture, &Part { from: (4, top(20, 36)), size: (4, 12), to: (4, 20), flip: false });
++
++        if texture.is_modern() {
++            draw(&mut figure, &texture, &Part { from: (top(36, 52), 52), size: (arm, 12), to: (12, 8), flip: false });
++            draw(&mut figure, &texture, &Part { from: (top(20, 4), 52), size: (4, 12), to: (8, 20), flip: false });
++        } else if !overlay {
++            // Old skins reuse the right limbs, turned around.
++            draw(&mut figure, &texture, &Part { from: (44, 20), size: (arm, 12), to: (12, 8), flip: true });
++            draw(&mut figure, &texture, &Part { from: (4, 20), size: (4, 12), to: (8, 20), flip: true });
++        }
++    }
++
++    let mut bytes = vec![0u8; (PREVIEW_WIDTH * PREVIEW_HEIGHT * 4) as usize];
++    let scale = SCALE as usize;
++    for y in 0..FIGURE_HEIGHT * scale {
++        for x in 0..FIGURE_WIDTH * scale {
++            let pixel = figure[(y / scale) * FIGURE_WIDTH + x / scale];
++            let at = (y * PREVIEW_WIDTH as usize + x) * 4;
++            bytes[at..at + 4].copy_from_slice(&pixel);
++        }
++    }
++    Some(bytes)
++}
++
++/// Copies a part of the skin onto the figure, blending transparent pixels.
++fn draw(figure: &mut [[u8; 4]], texture: &Texture, part: &Part) {
++    // Old 64x32 skins have no overlay for the body and limbs.
++    if part.from.0 + part.size.0 > texture.width
++        || part.from.1 + part.size.1 > texture.height
++    {
++        return;
++    }
++
++    for dy in 0..part.size.1 {
++        for dx in 0..part.size.0 {
++            let source_x = if part.flip { part.size.0 - 1 - dx } else { dx };
++            let source = texture.pixel(part.from.0 + source_x, part.from.1 + dy);
++
++            let at = (part.to.1 + dy) * FIGURE_WIDTH + part.to.0 + dx;
++            figure[at] = blend(figure[at], source);
++        }
++    }
++}
++
++/// Puts `top` over `bottom` ("over" blending, straight alpha).
++fn blend(bottom: [u8; 4], top: [u8; 4]) -> [u8; 4] {
++    let top_alpha = f32::from(top[3]) / 255.0;
++    let bottom_alpha = f32::from(bottom[3]) / 255.0;
++    let alpha = top_alpha + bottom_alpha * (1.0 - top_alpha);
++    if alpha <= 0.0 {
++        return [0; 4];
++    }
++
++    let mix = |t: u8, b: u8| {
++        let value = (f32::from(t) * top_alpha
++            + f32::from(b) * bottom_alpha * (1.0 - top_alpha))
++            / alpha;
++        value.round().clamp(0.0, 255.0) as u8
++    };
++    [
++        mix(top[0], bottom[0]),
++        mix(top[1], bottom[1]),
++        mix(top[2], bottom[2]),
++        (alpha * 255.0).round() as u8,
++    ]
++}
++
++/// Reads the bytes of a `data:...;base64,...` address.
++pub fn decode_data_url(address: &str) -> Option<Vec<u8>> {
++    let rest = address.strip_prefix("data:")?;
++    let (header, payload) = rest.split_once(',')?;
++    if !header.ends_with(";base64") {
++        return None;
++    }
++    STANDARD.decode(payload.trim()).ok()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// A skin where every pixel has the colour given by `paint`.
++    fn skin(height: usize, paint: impl Fn(usize, usize) -> [u8; 4]) -> Vec<u8> {
++        let mut rgba = Vec::new();
++        for y in 0..height {
++            for x in 0..64 {
++                rgba.extend_from_slice(&paint(x, y));
++            }
++        }
++        rgba
++    }
++
++    fn pixel_of(preview: &[u8], figure_x: usize, figure_y: usize) -> [u8; 4] {
++        let at = ((figure_y * SCALE as usize) * PREVIEW_WIDTH as usize
++            + figure_x * SCALE as usize)
++            * 4;
++        [preview[at], preview[at + 1], preview[at + 2], preview[at + 3]]
++    }
++
++    #[test]
++    fn parts_land_where_they_belong() {
++        // Head red, body green, right arm blue, right leg yellow, the rest
++        // transparent.
++        let rgba = skin(64, |x, y| match (x, y) {
++            (8..16, 8..16) => [255, 0, 0, 255],
++            (20..28, 20..32) => [0, 255, 0, 255],
++            (44..48, 20..32) => [0, 0, 255, 255],
++            (4..8, 20..32) => [255, 255, 0, 255],
++            _ => [0; 4],
++        });
++        let preview = preview(&rgba, 64, 64, false).unwrap();
++
++        assert_eq!(preview.len(), (PREVIEW_WIDTH * PREVIEW_HEIGHT * 4) as usize);
++        assert_eq!(pixel_of(&preview, 5, 3), [255, 0, 0, 255]); // head
++        assert_eq!(pixel_of(&preview, 6, 10), [0, 255, 0, 255]); // body
++        assert_eq!(pixel_of(&preview, 1, 10), [0, 0, 255, 255]); // arm
++        assert_eq!(pixel_of(&preview, 5, 25), [255, 255, 0, 255]); // leg
++        assert_eq!(pixel_of(&preview, 0, 0)[3], 0); // empty corner
++    }
++
++    #[test]
++    fn the_hat_is_drawn_over_the_head() {
++        let rgba = skin(64, |x, y| match (x, y) {
++            (8..16, 8..16) => [255, 0, 0, 255],
++            (40..48, 8..16) => [0, 0, 255, 255],
++            _ => [0; 4],
++        });
++        let preview = preview(&rgba, 64, 64, false).unwrap();
++        assert_eq!(pixel_of(&preview, 5, 3), [0, 0, 255, 255]);
++    }
++
++    #[test]
++    fn old_skins_get_a_mirrored_left_arm() {
++        // Only the first column of the right arm is coloured.
++        let rgba = skin(32, |x, y| match (x, y) {
++            (44, 20..32) => [9, 9, 9, 255],
++            _ => [0; 4],
++        });
++        let preview = preview(&rgba, 64, 32, false).unwrap();
++        assert_eq!(pixel_of(&preview, 0, 10), [9, 9, 9, 255]); // right arm, outer side
++        assert_eq!(pixel_of(&preview, 15, 10), [9, 9, 9, 255]); // left arm, mirrored
++        assert_eq!(pixel_of(&preview, 12, 10)[3], 0);
++    }
++
++    #[test]
++    fn slim_arms_are_three_pixels_wide() {
++        let rgba = skin(64, |x, y| match (x, y) {
++            (44..48, 20..32) => [1, 2, 3, 255],
++            _ => [0; 4],
++        });
++        let preview = preview(&rgba, 64, 64, true).unwrap();
++        // The arm starts one pixel in from the edge of the figure.
++        assert_eq!(pixel_of(&preview, 0, 10)[3], 0);
++        assert_eq!(pixel_of(&preview, 1, 10), [1, 2, 3, 255]);
++    }
++
++    #[test]
++    fn slim_skins_are_recognised_by_their_empty_arm_column() {
++        let classic = skin(64, |_, _| [5, 5, 5, 255]);
++        assert!(!is_slim(&classic, 64, 64));
++
++        let slim = skin(64, |x, y| {
++            if x == 55 && (20..32).contains(&y) { [0; 4] } else { [5, 5, 5, 255] }
++        });
++        assert!(is_slim(&slim, 64, 64));
++
++        let old = skin(32, |_, _| [0; 4]);
++        assert!(!is_slim(&old, 64, 32));
++    }
++
++    #[test]
++    fn pictures_that_are_not_skins_give_nothing() {
++        assert!(preview(&[0; 16], 2, 2, false).is_none());
++        assert!(preview(&vec![0; 64 * 48 * 4], 64, 48, false).is_none());
++        // Size does not match the bytes.
++        assert!(preview(&[0; 100], 64, 64, false).is_none());
++    }
++
++    #[test]
++    fn transparent_over_opaque_keeps_the_opaque_colour() {
++        assert_eq!(blend([10, 20, 30, 255], [0, 0, 0, 0]), [10, 20, 30, 255]);
++        assert_eq!(blend([0; 4], [0; 4]), [0; 4]);
++        assert_eq!(blend([10, 20, 30, 255], [200, 100, 50, 255]), [200, 100, 50, 255]);
++    }
++
++    #[test]
++    fn data_urls_are_decoded() {
++        assert_eq!(decode_data_url("data:image/png;base64,aGk="), Some(b"hi".to_vec()));
++        assert_eq!(decode_data_url("data:text/plain,hi"), None);
++        assert_eq!(decode_data_url("https://example.com/a.png"), None);
++    }
++}
+diff --git a/apps/isl/src/view.rs b/apps/isl/src/view.rs
+index e1ec03b..b7c1356 100644
+--- a/apps/isl/src/view.rs
++++ b/apps/isl/src/view.rs
+@@ -7,11 +7,15 @@ use std::cell::RefCell;
+ use std::collections::HashMap;
+ use std::path::{Path, PathBuf};
+ 
+-use slint::{Image, ModelRc, StyledText, VecModel};
++use std::sync::Arc;
++
++use slint::{
++    Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, StyledText, VecModel,
++};
+ 
+ use crate::{
+     AccountRow, AppWindow, BrowseRow, ContentRow, DocBlock, InstanceRow, LogRow,
+-    ProjectInfo, VersionRow, WorldRow, format,
++    ProjectInfo, ShotRow, SkinRow, VersionRow, WorldRow, format,
+ };
+ 
+ /// An instance row that can travel between threads.
+@@ -110,6 +114,53 @@ pub struct WorldData {
+     pub locked: bool,
+ }
+ 
++/// A small picture as raw RGBA bytes.
++#[derive(Debug)]
++pub struct Bitmap {
++    pub width: u32,
++    pub height: u32,
++    pub rgba: Vec<u8>,
++}
++
++impl Bitmap {
++    fn to_image(&self) -> Image {
++        Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
++            &self.rgba,
++            self.width,
++            self.height,
++        ))
++    }
++}
++
++/// A screenshot of an instance.
++#[derive(Clone, Debug)]
++pub struct ShotData {
++    pub path: String,
++    pub name: String,
++    pub taken: String,
++    pub thumb: Option<Arc<Bitmap>>,
++}
++
++/// A skin of the signed-in account.
++#[derive(Clone, Debug)]
++pub struct SkinData {
++    pub key: String,
++    pub name: String,
++    pub detail: String,
++    pub equipped: bool,
++    pub custom: bool,
++    pub preview: Option<Arc<Bitmap>>,
++}
++
++/// The skins page.
++#[derive(Debug, Default)]
++pub struct SkinsPage {
++    pub supported: bool,
++    pub busy: bool,
++    pub message: String,
++    pub items: Vec<SkinData>,
++}
++
+ #[derive(Clone, Debug)]
+ pub struct LogData {
+     pub name: String,
+@@ -123,6 +174,7 @@ pub struct InstancePage {
+     pub content: Vec<ContentData>,
+     pub logs: Vec<LogData>,
+     pub worlds: Vec<WorldData>,
++    pub shots: Vec<ShotData>,
+     pub log_text: String,
+     pub busy: bool,
+     pub error: String,
+@@ -137,6 +189,7 @@ pub struct Snapshot {
+     pub browse: Vec<BrowseData>,
+     pub project: ProjectData,
+     pub instance_page: InstancePage,
++    pub skins: SkinsPage,
+     pub account_name: String,
+     pub signed_in: bool,
+ }
+@@ -290,6 +343,22 @@ fn apply_instance_page(ui: &AppWindow, page: InstancePage) {
+         .collect();
+     ui.set_instance_worlds(ModelRc::new(VecModel::from(worlds)));
+ 
++    let shots: Vec<ShotRow> = page
++        .shots
++        .into_iter()
++        .map(|shot| {
++            let thumb = shot.thumb.as_deref().map(Bitmap::to_image);
++            ShotRow {
++                path: shot.path.into(),
++                name: shot.name.into(),
++                taken: shot.taken.into(),
++                has_thumb: thumb.is_some(),
++                thumb: thumb.unwrap_or_default(),
++            }
++        })
++        .collect();
++    ui.set_instance_shots(ModelRc::new(VecModel::from(shots)));
++
+     // Setting the same big text again would reset the scroll position.
+     if ui.get_instance_log_text() != page.log_text.as_str() {
+         ui.set_instance_log_text(page.log_text.into());
+@@ -298,6 +367,29 @@ fn apply_instance_page(ui: &AppWindow, page: InstancePage) {
+     ui.set_instance_error(page.error.into());
+ }
+ 
++fn apply_skins(ui: &AppWindow, page: SkinsPage) {
++    let skins: Vec<SkinRow> = page
++        .items
++        .into_iter()
++        .map(|skin| {
++            let preview = skin.preview.as_deref().map(Bitmap::to_image);
++            SkinRow {
++                key: skin.key.into(),
++                name: skin.name.into(),
++                detail: skin.detail.into(),
++                equipped: skin.equipped,
++                custom: skin.custom,
++                has_preview: preview.is_some(),
++                preview: preview.unwrap_or_default(),
++            }
++        })
++        .collect();
++    ui.set_skins(ModelRc::new(VecModel::from(skins)));
++    ui.set_skins_supported(page.supported);
++    ui.set_skins_busy(page.busy);
++    ui.set_skins_message(page.message.into());
++}
++
+ fn rows_model(rows: Vec<InstanceData>) -> ModelRc<InstanceRow> {
+     let rows: Vec<InstanceRow> = rows.into_iter().map(to_row).collect();
+     ModelRc::new(VecModel::from(rows))
+@@ -326,6 +418,7 @@ pub fn apply(ui: &AppWindow, snapshot: Snapshot) {
+ 
+     apply_project(ui, snapshot.project);
+     apply_instance_page(ui, snapshot.instance_page);
++    apply_skins(ui, snapshot.skins);
+ 
+     ui.set_account_name(snapshot.account_name.into());
+     ui.set_signed_in(snapshot.signed_in);
+diff --git a/apps/isl/ui/add-skin-dialog.slint b/apps/isl/ui/add-skin-dialog.slint
+new file mode 100644
+index 0000000..e4e7d73
+--- /dev/null
++++ b/apps/isl/ui/add-skin-dialog.slint
+@@ -0,0 +1,90 @@
++import { ComboBox } from "std-widgets.slint";
++import { Theme } from "theme.slint";
++import { PrimaryButton, GhostButton } from "components.slint";
++
++// Asks which model a skin picture is made for.
++export component AddSkinDialog inherits Rectangle {
++    in property <bool> open;
++    // File name of the picture that was picked.
++    in property <string> file-name;
++    // True when the picture looks like it was made for the slim model.
++    in property <bool> slim-guess;
++    in property <string> error;
++    in property <bool> busy;
++    callback submit(bool);
++    callback cancel();
++
++    visible: root.open;
++    background: #000000b0;
++
++    // Swallow clicks so the page below cannot be used while the dialog is open.
++    TouchArea { }
++
++    if root.open: Rectangle {
++        width: min(480px, parent.width - 40px);
++        height: dialog-content.preferred-height + 48px;
++        border-radius: 14px;
++        background: Theme.surface;
++        border-width: 1px;
++        border-color: Theme.border;
++
++        dialog-content := VerticalLayout {
++            padding: 24px;
++            spacing: 14px;
++
++            Text {
++                text: "Add skin";
++                color: Theme.text;
++                font-size: 20px;
++                font-weight: 800;
++            }
++            Text {
++                text: root.file-name;
++                color: Theme.text-dim;
++                font-size: 13px;
++                overflow: elide;
++            }
++            Text {
++                text: "Player model";
++                color: Theme.text-dim;
++                font-size: 12px;
++            }
++            model := ComboBox {
++                model: ["Classic (4 pixel arms)", "Slim (3 pixel arms)"];
++                current-index: root.slim-guess ? 1 : 0;
++                enabled: !root.busy;
++            }
++            Text {
++                text: "The skin is saved and equipped on your Minecraft account.";
++                color: Theme.text-dim;
++                font-size: 12px;
++                wrap: word-wrap;
++            }
++            if root.error != "": Text {
++                text: root.error;
++                color: Theme.danger;
++                font-size: 12px;
++                wrap: word-wrap;
++            }
++
++            HorizontalLayout {
++                spacing: 10px;
++                alignment: end;
++
++                GhostButton {
++                    text: "Cancel";
++                    clicked => {
++                        root.cancel();
++                    }
++                }
++                PrimaryButton {
++                    text: root.busy ? "Adding..." : "Add and equip";
++                    enabled: !root.busy;
++                    clicked => {
++                        root.submit(model.current-index == 1);
++                    }
++                }
++            }
++        }
++    }
++}
+diff --git a/apps/isl/ui/app.slint b/apps/isl/ui/app.slint
+index 7466039..da07d07 100644
+--- a/apps/isl/ui/app.slint
++++ b/apps/isl/ui/app.slint
+@@ -1,5 +1,5 @@
+ import { Theme } from "theme.slint";
+-import { InstanceRow, AccountRow, BrowseRow, DocBlock, ProjectInfo, VersionRow, ContentRow, LogRow, WorldRow } from "types.slint";
++import { InstanceRow, AccountRow, BrowseRow, DocBlock, ProjectInfo, VersionRow, ContentRow, LogRow, WorldRow, SkinRow, ShotRow } from "types.slint";
+ import { NavItem } from "components.slint";
+ import { HomePage, LibraryPage, BrowsePage, AccountsPage } from "pages.slint";
+ import { LoginDialog } from "login-dialog.slint";
+@@ -8,9 +8,11 @@ import { PickInstanceDialog } from "pick-dialog.slint";
+ import { ProjectPage } from "project-page.slint";
+ import { InstancePage } from "instance-page.slint";
+ import { SettingsPage } from "settings-page.slint";
++import { SkinsPage } from "skins-page.slint";
++import { AddSkinDialog } from "add-skin-dialog.slint";
+ import { ElyLoginDialog } from "ely-login-dialog.slint";
+ 
+-export { InstanceRow, AccountRow, BrowseRow, DocBlock, ProjectInfo, VersionRow, ContentRow, LogRow, WorldRow }
++export { InstanceRow, AccountRow, BrowseRow, DocBlock, ProjectInfo, VersionRow, ContentRow, LogRow, WorldRow, SkinRow, ShotRow }
+ 
+ export component AppWindow inherits Window {
+     title: "ISL - Insider Minecraft Launcher";
+@@ -21,7 +23,7 @@ export component AppWindow inherits Window {
+     background: Theme.bg;
+ 
+     // 0 = Home, 1 = Library, 2 = Browse, 3 = Accounts, 4 = Project, 5 = Instance,
+-    // 6 = Settings.
++    // 6 = Settings, 7 = Skins.
+     in-out property <int> page: 0;
+ 
+     in property <[InstanceRow]> instances;
+@@ -68,6 +70,23 @@ export component AppWindow inherits Window {
+     callback pick-choose(string);
+     callback pick-cancel();
+ 
++    // Skins page and the "Add skin" dialog.
++    in property <[SkinRow]> skins;
++    in property <bool> skins-busy: false;
++    in property <bool> skins-supported: false;
++    in property <string> skins-message: "";
++    in property <bool> add-skin-open: false;
++    in property <string> add-skin-name: "";
++    in property <bool> add-skin-slim: false;
++    in property <string> add-skin-error: "";
++    in property <bool> add-skin-busy: false;
++    callback skins-open();
++    callback skin-add();
++    callback skin-add-submit(bool);
++    callback skin-add-cancel();
++    callback skin-equip(string);
++    callback skin-remove(string);
++
+     // Settings page.
+     in-out property <string> settings-memory: "";
+     in-out property <string> settings-java-args: "";
+@@ -91,6 +110,7 @@ export component AppWindow inherits Window {
+     in property <[ContentRow]> instance-content;
+     in property <[LogRow]> instance-logs;
+     in property <[WorldRow]> instance-worlds;
++    in property <[ShotRow]> instance-shots;
+     in-out property <string> instance-log-text: "";
+     in property <bool> instance-busy: false;
+     in property <string> instance-error: "";
+@@ -101,6 +121,10 @@ export component AppWindow inherits Window {
+     callback instance-update(string);
+     callback instance-update-all();
+     callback instance-play-world(string, bool);
++    callback instance-open-shot(string);
++    callback instance-delete-shot(string);
++    callback instance-open-shots-folder();
++    callback instance-export(string, string, string);
+     callback instance-select-log(string, bool);
+     callback instance-rename(string);
+     callback instance-delete();
+@@ -182,6 +206,14 @@ export component AppWindow inherits Window {
+                         root.page = 3;
+                     }
+                 }
++                NavItem {
++                    text: "Skins";
++                    selected: root.page == 7;
++                    clicked => {
++                        root.page = 7;
++                        root.skins-open();
++                    }
++                }
+                 NavItem {
+                     text: "Settings";
+                     selected: root.page == 6;
+@@ -255,6 +287,21 @@ export component AppWindow inherits Window {
+                         root.open-folder(id);
+                     }
+                 }
++                if root.page == 7: SkinsPage {
++                    skins: root.skins;
++                    busy: root.skins-busy;
++                    supported: root.skins-supported;
++                    message: root.skins-message;
++                    add-skin => {
++                        root.skin-add();
++                    }
++                    equip(key) => {
++                        root.skin-equip(key);
++                    }
++                    remove(key) => {
++                        root.skin-remove(key);
++                    }
++                }
+                 if root.page == 6: SettingsPage {
+                     memory <=> root.settings-memory;
+                     java-args <=> root.settings-java-args;
+@@ -296,6 +343,7 @@ export component AppWindow inherits Window {
+                     content: root.instance-content;
+                     logs: root.instance-logs;
+                     worlds: root.instance-worlds;
++                    shots: root.instance-shots;
+                     log-text: root.instance-log-text;
+                     busy: root.instance-busy;
+                     error: root.instance-error;
+@@ -327,6 +375,18 @@ export component AppWindow inherits Window {
+                     play-world(id, server) => {
+                         root.instance-play-world(id, server);
+                     }
++                    open-shot(path) => {
++                        root.instance-open-shot(path);
++                    }
++                    delete-shot(path) => {
++                        root.instance-delete-shot(path);
++                    }
++                    open-shots-folder => {
++                        root.instance-open-shots-folder();
++                    }
++                    export-pack(name, version, description) => {
++                        root.instance-export(name, version, description);
++                    }
+                     select-log(name, crash) => {
+                         root.instance-select-log(name, crash);
+                     }
+@@ -464,4 +524,20 @@ export component AppWindow inherits Window {
+             root.pick-cancel();
+         }
+     }
++
++    AddSkinDialog {
++        width: parent.width;
++        height: parent.height;
++        open: root.add-skin-open;
++        file-name: root.add-skin-name;
++        slim-guess: root.add-skin-slim;
++        error: root.add-skin-error;
++        busy: root.add-skin-busy;
++        submit(slim) => {
++            root.skin-add-submit(slim);
++        }
++        cancel => {
++            root.skin-add-cancel();
++        }
++    }
+ }
+diff --git a/apps/isl/ui/instance-page.slint b/apps/isl/ui/instance-page.slint
+index 5828824..2a9d637 100644
+--- a/apps/isl/ui/instance-page.slint
++++ b/apps/isl/ui/instance-page.slint
+@@ -1,6 +1,6 @@
+ import { ScrollView, LineEdit, TextEdit, Switch } from "std-widgets.slint";
+ import { Theme } from "theme.slint";
+-import { InstanceRow, ContentRow, LogRow, WorldRow } from "types.slint";
++import { InstanceRow, ContentRow, LogRow, WorldRow, ShotRow } from "types.slint";
+ import { PrimaryButton, GhostButton, ProgressBar } from "components.slint";
+ 
+ export component InstancePage inherits VerticalLayout {
+@@ -8,10 +8,11 @@ export component InstancePage inherits VerticalLayout {
+     in property <[ContentRow]> content;
+     in property <[LogRow]> logs;
+     in property <[WorldRow]> worlds;
++    in property <[ShotRow]> shots;
+     in property <string> log-text;
+     in property <bool> busy;
+     in property <string> error;
+-    // 0 = content, 1 = worlds, 2 = logs, 3 = settings.
++    // 0 = content, 1 = worlds, 2 = screenshots, 3 = logs, 4 = settings.
+     in-out property <int> tab: 0;
+     callback back();
+     callback play();
+@@ -22,12 +23,18 @@ export component InstancePage inherits VerticalLayout {
+     callback update(string);
+     callback update-all();
+     callback play-world(string, bool);
++    callback open-shot(string);
++    callback delete-shot(string);
++    callback open-shots-folder();
++    callback export-pack(string, string, string);
+     callback select-log(string, bool);
+     callback rename(string);
+     callback delete-instance();
+ 
+     // Set by the first click of "Delete instance".
+     property <bool> confirm-delete: false;
++    // Path of the screenshot that waits for a second click to be deleted.
++    property <string> confirm-shot: "";
+ 
+     padding: 28px;
+     spacing: 14px;
+@@ -144,7 +151,7 @@ export component InstancePage inherits VerticalLayout {
+         spacing: 8px;
+         alignment: start;
+ 
+-        for label[index] in ["Content", "Worlds", "Logs", "Settings"]: Rectangle {
++        for label[index] in ["Content", "Worlds", "Screenshots", "Logs", "Settings"]: Rectangle {
+             height: 30px;
+             min-width: 100px;
+             border-radius: 15px;
+@@ -267,6 +274,106 @@ export component InstancePage inherits VerticalLayout {
+         }
+     }
+ 
++    // Screenshots.
++    if root.tab == 2: VerticalLayout {
++        spacing: 10px;
++
++        HorizontalLayout {
++            alignment: start;
++            GhostButton {
++                text: "Open screenshots folder";
++                clicked => {
++                    root.open-shots-folder();
++                }
++            }
++        }
++        if !root.busy && root.shots.length == 0: Text {
++            text: "No screenshots yet. Press F2 in the game to take one.";
++            color: Theme.text-dim;
++            font-size: 13px;
++        }
++
++        ScrollView {
++            VerticalLayout {
++                spacing: 8px;
++
++                for shot in root.shots: Rectangle {
++                    height: 104px;
++                    border-radius: Theme.radius;
++                    background: Theme.surface;
++
++                    HorizontalLayout {
++                        padding: 8px;
++                        spacing: 14px;
++
++                        Rectangle {
++                            width: 160px;
++                            background: Theme.bg;
++                            border-radius: 6px;
++                            clip: true;
++
++                            if shot.has-thumb: Image {
++                                width: parent.width;
++                                height: parent.height;
++                                source: shot.thumb;
++                                image-fit: contain;
++                            }
++                            TouchArea {
++                                mouse-cursor: pointer;
++                                clicked => {
++                                    root.open-shot(shot.path);
++                                }
++                            }
++                        }
++                        VerticalLayout {
++                            alignment: center;
++                            spacing: 2px;
++
++                            Text {
++                                text: shot.name;
++                                color: Theme.text;
++                                font-size: 13px;
++                                font-weight: 700;
++                                overflow: elide;
++                            }
++                            Text {
++                                text: shot.taken;
++                                color: Theme.text-dim;
++                                font-size: 11px;
++                            }
++                        }
++                        VerticalLayout {
++                            alignment: center;
++                            spacing: 6px;
++                            width: 110px;
++
++                            GhostButton {
++                                text: "Open";
++                                clicked => {
++                                    root.open-shot(shot.path);
++                                }
++                            }
++                            if root.confirm-shot != shot.path: GhostButton {
++                                text: "Delete";
++                                clicked => {
++                                    root.confirm-shot = shot.path;
++                                }
++                            }
++                            if root.confirm-shot == shot.path: PrimaryButton {
++                                text: "Sure?";
++                                danger: true;
++                                clicked => {
++                                    root.confirm-shot = "";
++                                    root.delete-shot(shot.path);
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++
+     // Worlds.
+     if root.tab == 1: VerticalLayout {
+         spacing: 10px;
+@@ -327,7 +434,7 @@ export component InstancePage inherits VerticalLayout {
+     }
+ 
+     // Logs.
+-    if root.tab == 2: HorizontalLayout {
++    if root.tab == 3: HorizontalLayout {
+         spacing: 12px;
+ 
+         VerticalLayout {
+@@ -378,7 +485,7 @@ export component InstancePage inherits VerticalLayout {
+     }
+ 
+     // Settings.
+-    if root.tab == 3: VerticalLayout {
++    if root.tab == 4: VerticalLayout {
+         spacing: 14px;
+         alignment: start;
+ 
+@@ -410,6 +517,50 @@ export component InstancePage inherits VerticalLayout {
+             background: Theme.border;
+         }
+ 
++        Text {
++            text: "Export as a modpack";
++            color: Theme.text;
++            font-size: 14px;
++            font-weight: 700;
++        }
++        Text {
++            text: "Makes a .mrpack file that you can share or open in any launcher that supports Modrinth modpacks.";
++            color: Theme.text-dim;
++            font-size: 12px;
++            wrap: word-wrap;
++        }
++        HorizontalLayout {
++            spacing: 10px;
++
++            pack-name := LineEdit {
++                text: root.info.name;
++                placeholder-text: "Modpack name";
++            }
++            pack-version := LineEdit {
++                width: 120px;
++                text: "1.0.0";
++                placeholder-text: "Version";
++            }
++        }
++        pack-description := LineEdit {
++            placeholder-text: "Description (optional)";
++        }
++        HorizontalLayout {
++            alignment: start;
++            PrimaryButton {
++                text: "Export .mrpack";
++                enabled: pack-name.text != "" && pack-version.text != "";
++                clicked => {
++                    root.export-pack(pack-name.text, pack-version.text, pack-description.text);
++                }
++            }
++        }
++
++        Rectangle {
++            height: 1px;
++            background: Theme.border;
++        }
++
+         Text {
+             text: "Delete this instance and everything inside it: worlds, mods and settings. This cannot be undone.";
+             color: Theme.text-dim;
+diff --git a/apps/isl/ui/skins-page.slint b/apps/isl/ui/skins-page.slint
+new file mode 100644
+index 0000000..7c67ab8
+--- /dev/null
++++ b/apps/isl/ui/skins-page.slint
+@@ -0,0 +1,143 @@
++import { ScrollView } from "std-widgets.slint";
++import { Theme } from "theme.slint";
++import { SkinRow } from "types.slint";
++import { PrimaryButton, GhostButton } from "components.slint";
++
++export component SkinsPage inherits VerticalLayout {
++    in property <[SkinRow]> skins;
++    in property <bool> busy;
++    // True when the active account is a Microsoft account.
++    in property <bool> supported;
++    in property <string> message;
++    callback add-skin();
++    callback equip(string);
++    callback remove(string);
++
++    padding: 28px;
++    spacing: 14px;
++
++    HorizontalLayout {
++        spacing: 16px;
++
++        VerticalLayout {
++            spacing: 4px;
++            Text {
++                text: "Skins";
++                color: Theme.text;
++                font-size: 24px;
++                font-weight: 800;
++            }
++            Text {
++                text: "The look of your Minecraft character";
++                color: Theme.text-dim;
++                font-size: 13px;
++            }
++        }
++        VerticalLayout {
++            alignment: start;
++            PrimaryButton {
++                text: "Add skin";
++                enabled: root.supported && !root.busy;
++                clicked => {
++                    root.add-skin();
++                }
++            }
++        }
++    }
++
++    if !root.supported: Text {
++        text: "Skins can only be changed for Microsoft accounts. Sign in with Microsoft on the Accounts page and make it the default account.";
++        color: Theme.text-dim;
++        font-size: 13px;
++        wrap: word-wrap;
++    }
++    if root.busy: Text {
++        text: "Loading...";
++        color: Theme.text-dim;
++        font-size: 13px;
++    }
++    if root.message != "": Text {
++        text: root.message;
++        color: Theme.text-dim;
++        font-size: 13px;
++        wrap: word-wrap;
++    }
++
++    ScrollView {
++        VerticalLayout {
++            spacing: 10px;
++
++            for skin in root.skins: Rectangle {
++                height: 160px;
++                border-radius: Theme.radius;
++                background: Theme.surface;
++                border-width: skin.equipped ? 1px : 0px;
++                border-color: Theme.accent;
++
++                HorizontalLayout {
++                    padding: 12px;
++                    spacing: 18px;
++
++                    Rectangle {
++                        width: 68px;
++                        height: 136px;
++                        background: Theme.bg;
++                        border-radius: 8px;
++
++                        if skin.has-preview: Image {
++                            width: parent.width;
++                            height: parent.height;
++                            source: skin.preview;
++                            image-fit: contain;
++                            image-rendering: pixelated;
++                        }
++                    }
++
++                    VerticalLayout {
++                        alignment: center;
++                        spacing: 4px;
++
++                        Text {
++                            text: skin.name;
++                            color: Theme.text;
++                            font-size: 16px;
++                            font-weight: 700;
++                            overflow: elide;
++                        }
++                        Text {
++                            text: skin.detail + (skin.custom ? "  •  added by you" : "");
++                            color: Theme.text-dim;
++                            font-size: 12px;
++                        }
++                        if skin.equipped: Text {
++                            text: "Equipped";
++                            color: Theme.accent;
++                            font-size: 12px;
++                            font-weight: 700;
++                        }
++                    }
++
++                    VerticalLayout {
++                        alignment: center;
++                        spacing: 8px;
++                        width: 110px;
++
++                        if !skin.equipped: PrimaryButton {
++                            text: "Equip";
++                            enabled: root.supported && !root.busy;
++                            clicked => {
++                                root.equip(skin.key);
++                            }
++                        }
++                        if skin.custom: GhostButton {
++                            text: "Remove";
++                            clicked => {
++                                root.remove(skin.key);
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++}
+diff --git a/apps/isl/ui/types.slint b/apps/isl/ui/types.slint
+index 59dda6d..4f23d6f 100644
+--- a/apps/isl/ui/types.slint
++++ b/apps/isl/ui/types.slint
+@@ -115,3 +115,25 @@ export struct WorldRow {
+     // The world is open in a running game.
+     locked: bool,
+ }
++
++// One skin of the signed-in Minecraft account.
++export struct SkinRow {
++    key: string,
++    name: string,
++    // "Classic model" or "Slim model".
++    detail: string,
++    equipped: bool,
++    // Added by the user, so it can be removed.
++    custom: bool,
++    preview: image,
++    has-preview: bool,
++}
++
++// One screenshot of an instance.
++export struct ShotRow {
++    path: string,
++    name: string,
++    taken: string,
++    thumb: image,
++    has-thumb: bool,
++}
+diff --git a/packages/app-lib/src/api/mod.rs b/packages/app-lib/src/api/mod.rs
+index bd97ca4..bca7dee 100644
+--- a/packages/app-lib/src/api/mod.rs
++++ b/packages/app-lib/src/api/mod.rs
+@@ -33,6 +33,7 @@ pub mod data {
+         InstanceLaunchOverridesPatch, InstanceLink, InstanceMetadata,
+         InstanceSyncedOption, InstanceSyncedOptions, InstanceTabVisibility,
+         JavaVersion, LinkedModpackInfo, MemorySettings, MinecraftLoginFlow,
++        MinecraftSkinVariant,
+         ModLoader, ModrinthCredentials, OnboardingChecklist, Organization,
+         OwnerType, ProcessMetadata, Project, ProjectType, ProjectV3,
+         SandboxMode, SandboxOverrides, SandboxSettings, SearchResult,
+-- 
+2.43.0
+
