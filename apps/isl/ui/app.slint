@@ -19,6 +19,9 @@ export { Prefs }
 
 export component AppWindow inherits Window {
     title: "ISL - Insider Minecraft Launcher";
+    icon: @image-url("../assets/icon.png");
+    no-frame: true;
+    resize-border-width: 6px;
     min-width: 900px;
     min-height: 560px;
     preferred-width: 1100px;
@@ -400,8 +403,18 @@ export component AppWindow inherits Window {
                 account-name: root.account-name;
                 signed-in: root.signed-in;
                 can-go-back: root.can-go-back;
+                maximized: root.maximized;
                 back => {
                     root.go-back();
+                }
+                minimize => {
+                    root.minimized = true;
+                }
+                toggle-maximize => {
+                    root.maximized = !root.maximized;
+                }
+                close => {
+                    root.exit-app();
                 }
                 search => {
                     root.navigate(2);
@@ -809,5 +822,13 @@ export component AppWindow inherits Window {
         cancel => {
             root.skin-add-cancel();
         }
+    }
+
+    /// Thin outline, since a frameless window has no border of its own.
+    Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-width: root.maximized ? 0px : 1px;
+        border-color: Theme.border;
     }
 }

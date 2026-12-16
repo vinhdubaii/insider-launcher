@@ -37,5 +37,9 @@ uuid = { workspace = true }
 [build-dependencies]
 slint-build = "1.19"
 
+# Puts the icon into isl.exe so the taskbar, Start menu and Explorer show it.
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
+
 [lints]
 workspace = true
