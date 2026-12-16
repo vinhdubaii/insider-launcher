@@ -13,9 +13,12 @@ import { SkinsPage } from "skins-page.slint";
 import { AddSkinDialog } from "add-skin-dialog.slint";
 import { SkinEditorPage } from "skin-editor-page.slint";
 import { ElyLoginDialog } from "ely-login-dialog.slint";
+import { PrimaryButton, GhostButton } from "components.slint";
+import { Updater } from "updater.slint";
 
 export { InstanceRow, AccountRow, BrowseRow, DocBlock, ProjectInfo, VersionRow, ContentRow, LogRow, WorldRow, SkinRow, ShotRow, CapeRow }
 export { Prefs }
+export { Updater }
 
 export component AppWindow inherits Window {
     title: "ISL - Insider Minecraft Launcher";
@@ -421,6 +424,73 @@ export component AppWindow inherits Window {
                 }
                 account => {
                     root.navigate(3);
+                }
+            }
+
+            if Updater.state >= 2 && Updater.state != 4 && !Updater.banner-hidden: Rectangle {
+                height: 52px;
+                background: Theme.surface;
+
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    background: Theme.border;
+                }
+
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    spacing: 12px;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        alignment: center;
+                        Text {
+                            text: Updater.status-text();
+                            color: Updater.state == 5 ? Theme.danger : Theme.text;
+                            font-size: 14px;
+                            font-weight: 700;
+                            overflow: elide;
+                        }
+                    }
+                    if Updater.state == 3: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 160px;
+                            height: 6px;
+                            border-radius: 3px;
+                            background: Theme.border;
+                            Rectangle {
+                                x: 0px;
+                                width: parent.width * Updater.progress;
+                                border-radius: 3px;
+                                background: Theme.accent-bright;
+                            }
+                        }
+                    }
+                    if Updater.state == 2 || Updater.state == 5: VerticalLayout {
+                        alignment: center;
+                        PrimaryButton {
+                            text: Updater.state == 2 ? "Update now" : "Try again";
+                            clicked => {
+                                if Updater.state == 2 {
+                                    Updater.install();
+                                } else {
+                                    Updater.check();
+                                }
+                            }
+                        }
+                    }
+                    if Updater.state != 3: VerticalLayout {
+                        alignment: center;
+                        GhostButton {
+                            text: "Later";
+                            clicked => {
+                                Updater.banner-hidden = true;
+                            }
+                        }
+                    }
                 }
             }
 

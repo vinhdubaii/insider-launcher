@@ -12,6 +12,7 @@ mod login;
 mod markdown;
 mod modrinth_auth;
 mod skins;
+mod update;
 mod view;
 
 slint::include_modules!();
@@ -72,6 +73,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         controller::Controller::new(runtime.handle().clone(), window.as_weak());
     controller.attach(&window);
     controller.start();
+
+    let updates =
+        update::UpdateService::new(runtime.handle().clone(), window.as_weak());
+    updates.attach(&window);
+    updates.start();
 
     window.run()?;
 

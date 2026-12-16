@@ -166,6 +166,21 @@ jobs:
           $hash = (Get-FileHash "dist/$name.zip" -Algorithm SHA256).Hash.ToLower()
           "$hash  $name.zip" | Out-File -Encoding ascii "dist/$name.zip.sha256"
 
+      # Inno Setup is normally on the Windows runners, install it if it is not.
+      - name: Build the installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+          }
+          $name = "isl-$env:ISL_VERSION-${{ matrix.name }}-setup"
+          & $iscc "/DAppVersion=$env:ISL_VERSION" "/DSourceDir=$PWD\target\${{ matrix.rust-target }}\release" "/O$PWD\dist" "apps\isl\installer\isl.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }
+          $hash = (Get-FileHash "dist/$name.exe" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name.exe" | Out-File -Encoding ascii "dist/$name.exe.sha256"
+
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -183,7 +198,7 @@ jobs:
         # Each platform only has some of these files, so skip patterns that match nothing.
         run: |
           shopt -s nullglob
-          files=(dist/*.zip dist/*.tar.gz dist/*.sha256)
+          files=(dist/*.zip dist/*.tar.gz dist/*.exe dist/*.sha256)
           gh release upload "$TAG" "${files[@]}" --clobber
 
   publish:

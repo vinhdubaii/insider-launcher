@@ -1,0 +1,34 @@
+/// State of the self-update, driven from `update.rs`.
+export global Updater {
+    // 0 = idle, 1 = checking, 2 = update available, 3 = downloading,
+    // 4 = up to date, 5 = failed.
+    in-out property <int> state: 0;
+    /// Version that can be installed, for example "26.12.16.1".
+    in-out property <string> latest;
+    /// Download progress from 0 to 1.
+    in-out property <float> progress;
+    in-out property <string> message;
+    /// Set when the person closes the banner with "Later".
+    in-out property <bool> banner-hidden: false;
+    callback check();
+    callback install();
+
+    pure public function status-text() -> string {
+        if root.state == 1 {
+            return "Checking for updates...";
+        }
+        if root.state == 2 {
+            return "ISL " + root.latest + " is available.";
+        }
+        if root.state == 3 {
+            return "Downloading ISL " + root.latest + "... " + Math.round(root.progress * 100) + "%";
+        }
+        if root.state == 4 {
+            return "ISL is up to date.";
+        }
+        if root.state == 5 {
+            return root.message;
+        }
+        return "";
+    }
+}

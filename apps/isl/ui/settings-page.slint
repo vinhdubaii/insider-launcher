@@ -1,6 +1,7 @@
 import { ScrollView, LineEdit } from "std-widgets.slint";
 import { Theme, Prefs } from "theme.slint";
 import { PrimaryButton, GhostButton, Toggle } from "components.slint";
+import { Updater } from "updater.slint";
 
 /// A label with a short explanation, used on every row.
 component Label inherits VerticalLayout {
@@ -463,6 +464,24 @@ export component SettingsPage inherits Rectangle {
                         Row {
                             title: "ISL - Insider Minecraft Launcher";
                             hint: "Version " + root.version;
+                        }
+                        Row {
+                            title: "Updates";
+                            hint: Updater.state == 0 ? "Checks for a newer version when ISL starts." : Updater.status-text();
+                            if Updater.state == 2: PrimaryButton {
+                                text: "Update now";
+                                clicked => {
+                                    Updater.install();
+                                }
+                            }
+                            if Updater.state != 2 && Updater.state != 3: GhostButton {
+                                text: "Check now";
+                                enabled: Updater.state != 1;
+                                clicked => {
+                                    Updater.banner-hidden = false;
+                                    Updater.check();
+                                }
+                            }
                         }
                         Row {
                             title: "Data folder";
