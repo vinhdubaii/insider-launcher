@@ -571,9 +571,6 @@ export component AppWindow inherits Window {
                         busy: root.instance-busy;
                         error: root.instance-error;
                         tab <=> root.instance-tab;
-                        back => {
-                            root.page = 1;
-                        }
                         play => {
                             root.play(root.instance-info.id);
                         }
@@ -647,9 +644,6 @@ export component AppWindow inherits Window {
                         loading: root.project-loading;
                         error: root.project-error;
                         tab <=> root.project-tab;
-                        back => {
-                            root.page = 2;
-                        }
                         install(version) => {
                             root.project-install(version);
                         }

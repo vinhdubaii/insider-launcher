@@ -10,6 +10,7 @@ export component PrimaryButton inherits Rectangle {
 
     height: 34px;
     min-width: max(92px, primary-label.preferred-width + 28px);
+    max-width: max(92px, primary-label.preferred-width + 28px);
     border-radius: 8px;
     opacity: root.enabled ? 1.0 : 0.55;
     background: !root.enabled ? Theme.surface-hover
@@ -44,6 +45,7 @@ export component GhostButton inherits Rectangle {
 
     height: 34px;
     min-width: max(80px, ghost-label.preferred-width + 28px);
+    max-width: max(80px, ghost-label.preferred-width + 28px);
     border-radius: 8px;
     border-width: 1px;
     border-color: Theme.border;
@@ -201,7 +203,6 @@ export component BrowseCard inherits Rectangle {
 
         VerticalLayout {
             alignment: center;
-            width: 92px;
 
             PrimaryButton {
                 text: "Install";

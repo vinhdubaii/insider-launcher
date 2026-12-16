@@ -490,6 +490,7 @@ export component BrowsePage inherits VerticalLayout {
 
     list := ScrollView {
         VerticalLayout {
+            alignment: start;
             spacing: 10px;
             for item in root.results: BrowseCard {
                 info: item;
@@ -578,6 +579,7 @@ export component AccountsPage inherits VerticalLayout {
 
     ScrollView {
         VerticalLayout {
+            alignment: start;
             spacing: 10px;
 
             for account in root.accounts: Rectangle {

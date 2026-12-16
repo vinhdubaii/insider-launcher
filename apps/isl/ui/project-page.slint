@@ -6,6 +6,9 @@ import { PrimaryButton, GhostButton } from "components.slint";
 // One block of a project description.
 component DocBlockView inherits VerticalLayout {
     in property <DocBlock> block;
+    // Width a picture may take, taken from the scroll area so that it does not
+    // depend on the width this block is given.
+    in property <length> picture-width;
     callback link-clicked(string);
 
     if root.block.kind == 0: StyledText {
@@ -61,7 +64,7 @@ component DocBlockView inherits VerticalLayout {
         source: root.block.image;
         image-fit: contain;
         horizontal-alignment: left;
-        width: min(parent.width, root.block.image.width * 1px);
+        width: min(root.picture-width, root.block.image.width * 1px);
         height: root.block.image.width > 0
             ? self.width * root.block.image.height / root.block.image.width
             : 0px;
@@ -72,7 +75,7 @@ component DocBlockView inherits VerticalLayout {
     }
 }
 
-export component ProjectPage inherits VerticalLayout {
+export component ProjectPage inherits Rectangle {
     in property <ProjectInfo> info;
     in property <[DocBlock]> blocks;
     in property <[VersionRow]> versions;
@@ -80,193 +83,187 @@ export component ProjectPage inherits VerticalLayout {
     in property <string> error;
     // 0 = description, 1 = versions.
     in-out property <int> tab: 0;
-    callback back();
     // An empty id means "pick the best version for me".
     callback install(string);
     callback link-clicked(string);
 
-    padding: 28px;
-    spacing: 14px;
-
-    HorizontalLayout {
-        alignment: start;
-        GhostButton {
-            text: "Back to results";
-            clicked => {
-                root.back();
-            }
-        }
-    }
-
-    // Header.
-    HorizontalLayout {
-        spacing: 16px;
-
-        Rectangle {
-            width: 84px;
-            height: 84px;
-            border-radius: 14px;
-            background: Theme.border;
-            clip: true;
-
-            if root.info.has-icon: Image {
-                width: parent.width;
-                height: parent.height;
-                source: root.info.icon;
-                image-fit: cover;
-            }
-            if !root.info.has-icon: Text {
-                width: parent.width;
-                height: parent.height;
-                text: root.info.initial;
-                color: Theme.text-dim;
-                font-size: 32px;
-                font-weight: 700;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-        }
-
+    scroll := ScrollView {
         VerticalLayout {
-            alignment: center;
-            spacing: 4px;
+            padding: 24px;
+            padding-right: 36px;
+            spacing: 14px;
+            alignment: start;
 
-            Text {
-                text: root.info.title;
-                color: Theme.text;
-                font-size: 24px;
-                font-weight: 800;
-                overflow: elide;
+            // Header.
+            HorizontalLayout {
+                spacing: 16px;
+
+                Rectangle {
+                    width: 84px;
+                    height: 84px;
+                    border-radius: 14px;
+                    background: Theme.border;
+                    clip: true;
+
+                    if root.info.has-icon: Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: root.info.icon;
+                        image-fit: cover;
+                    }
+                    if !root.info.has-icon: Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: root.info.initial;
+                        color: Theme.text-dim;
+                        font-size: 32px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    alignment: center;
+                    spacing: 4px;
+
+                    Text {
+                        text: root.info.title;
+                        color: Theme.text;
+                        font-size: 24px;
+                        font-weight: 800;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.info.summary;
+                        color: Theme.text-dim;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                    Text {
+                        text: root.info.author != ""
+                            ? "by " + root.info.author + "  •  " + root.info.downloads + " downloads  •  " + root.info.followers + " followers"
+                            : root.info.downloads + " downloads  •  " + root.info.followers + " followers";
+                        color: Theme.text-dim;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                    if root.info.details != "": Text {
+                        text: root.info.details + (root.info.license != "" ? "  •  " + root.info.license : "");
+                        color: Theme.text-dim;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+
+                    PrimaryButton {
+                        text: "Install";
+                        enabled: root.info.kind >= 0 && !root.loading;
+                        clicked => {
+                            root.install("");
+                        }
+                    }
+                }
             }
-            Text {
-                text: root.info.summary;
+
+            // Tabs.
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                for label[index] in ["Description", "Versions"]: Rectangle {
+                    height: 30px;
+                    min-width: 100px;
+                    border-radius: 15px;
+                    border-width: 1px;
+                    border-color: root.tab == index ? Theme.accent-bright : Theme.border;
+                    background: root.tab == index ? Theme.surface-hover : transparent;
+
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: label;
+                        color: root.tab == index ? Theme.accent-bright : Theme.text;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.tab = index;
+                        }
+                    }
+                }
+            }
+
+            if root.loading: Text {
+                text: "Loading...";
                 color: Theme.text-dim;
+                font-size: 13px;
+            }
+            if root.error != "": Text {
+                text: root.error;
+                color: Theme.danger;
                 font-size: 13px;
                 wrap: word-wrap;
             }
-            Text {
-                text: root.info.author != ""
-                    ? "by " + root.info.author + "  •  " + root.info.downloads + " downloads  •  " + root.info.followers + " followers"
-                    : root.info.downloads + " downloads  •  " + root.info.followers + " followers";
-                color: Theme.text-dim;
-                font-size: 12px;
-                overflow: elide;
-            }
-            if root.info.details != "": Text {
-                text: root.info.details + (root.info.license != "" ? "  •  " + root.info.license : "");
-                color: Theme.text-dim;
-                font-size: 12px;
-                overflow: elide;
-            }
-        }
 
-        VerticalLayout {
-            alignment: center;
-            width: 110px;
+            if root.tab == 0: VerticalLayout {
+                spacing: 12px;
 
-            PrimaryButton {
-                text: "Install";
-                enabled: root.info.kind >= 0 && !root.loading;
-                clicked => {
-                    root.install("");
-                }
-            }
-        }
-    }
-
-    // Tabs.
-    HorizontalLayout {
-        spacing: 8px;
-        alignment: start;
-
-        for label[index] in ["Description", "Versions"]: Rectangle {
-            height: 30px;
-            min-width: 100px;
-            border-radius: 15px;
-            border-width: 1px;
-            border-color: root.tab == index ? Theme.accent-bright : Theme.border;
-            background: root.tab == index ? Theme.surface-hover : transparent;
-
-            Text {
-                width: parent.width;
-                height: parent.height;
-                text: label;
-                color: root.tab == index ? Theme.accent-bright : Theme.text;
-                font-size: 13px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-            TouchArea {
-                mouse-cursor: pointer;
-                clicked => {
-                    root.tab = index;
-                }
-            }
-        }
-    }
-
-    if root.loading: Text {
-        text: "Loading...";
-        color: Theme.text-dim;
-        font-size: 13px;
-    }
-    if root.error != "": Text {
-        text: root.error;
-        color: Theme.danger;
-        font-size: 13px;
-        wrap: word-wrap;
-    }
-
-    ScrollView {
-        if root.tab == 0: VerticalLayout {
-            spacing: 12px;
-
-            for block in root.blocks: DocBlockView {
-                block: block;
-                link-clicked(url) => {
-                    root.link-clicked(url);
-                }
-            }
-        }
-        if root.tab == 1: VerticalLayout {
-            spacing: 8px;
-
-            for version in root.versions: Rectangle {
-                height: 64px;
-                border-radius: Theme.radius;
-                background: Theme.surface;
-
-                HorizontalLayout {
-                    padding: 12px;
-                    spacing: 12px;
-
-                    VerticalLayout {
-                        alignment: center;
-                        spacing: 2px;
-
-                        Text {
-                            text: version.name + "  (" + version.number + ")";
-                            color: Theme.text;
-                            font-size: 14px;
-                            font-weight: 700;
-                            overflow: elide;
-                        }
-                        Text {
-                            text: version.channel + "  •  " + version.meta + "  •  " + version.published + "  •  " + version.downloads + " downloads";
-                            color: Theme.text-dim;
-                            font-size: 11px;
-                            overflow: elide;
-                        }
+                for block in root.blocks: DocBlockView {
+                    block: block;
+                    picture-width: max(0px, scroll.width - 60px);
+                    link-clicked(url) => {
+                        root.link-clicked(url);
                     }
-                    VerticalLayout {
-                        alignment: center;
-                        width: 92px;
+                }
+            }
+            if root.tab == 1: VerticalLayout {
+                spacing: 8px;
 
-                        PrimaryButton {
-                            text: "Install";
-                            enabled: root.info.kind >= 0;
-                            clicked => {
-                                root.install(version.id);
+                for version in root.versions: Rectangle {
+                    height: 64px;
+                    border-radius: Theme.radius;
+                    background: Theme.surface;
+
+                    HorizontalLayout {
+                        padding: 12px;
+                        spacing: 12px;
+
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+
+                            Text {
+                                text: version.name + "  (" + version.number + ")";
+                                color: Theme.text;
+                                font-size: 14px;
+                                font-weight: 700;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: version.channel + "  •  " + version.meta + "  •  " + version.published + "  •  " + version.downloads + " downloads";
+                                color: Theme.text-dim;
+                                font-size: 11px;
+                                overflow: elide;
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+
+                            PrimaryButton {
+                                text: "Install";
+                                enabled: root.info.kind >= 0;
+                                clicked => {
+                                    root.install(version.id);
+                                }
                             }
                         }
                     }

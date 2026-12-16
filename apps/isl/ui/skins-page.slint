@@ -25,6 +25,7 @@ export component SkinsPage inherits VerticalLayout {
         spacing: 10px;
 
         VerticalLayout {
+            horizontal-stretch: 1;
             spacing: 4px;
             Text {
                 text: "Skins";
@@ -79,6 +80,7 @@ export component SkinsPage inherits VerticalLayout {
 
     ScrollView {
         VerticalLayout {
+            alignment: start;
             spacing: 10px;
 
             if root.capes.length > 0: Text {
@@ -159,7 +161,6 @@ export component SkinsPage inherits VerticalLayout {
                     }
                     if !cape.equipped: VerticalLayout {
                         alignment: center;
-                        width: 100px;
                         PrimaryButton {
                             text: "Equip";
                             enabled: root.supported && !root.busy;
@@ -178,7 +179,7 @@ export component SkinsPage inherits VerticalLayout {
                 font-weight: 700;
             }
             for skin in root.skins: Rectangle {
-                height: 160px;
+                height: 120px;
                 border-radius: Theme.radius;
                 background: Theme.surface;
                 border-width: skin.equipped ? 1px : 0px;
@@ -189,8 +190,8 @@ export component SkinsPage inherits VerticalLayout {
                     spacing: 18px;
 
                     Rectangle {
-                        width: 68px;
-                        height: 136px;
+                        width: 48px;
+                        height: 96px;
                         background: Theme.bg;
                         border-radius: 8px;
 
@@ -229,26 +230,28 @@ export component SkinsPage inherits VerticalLayout {
 
                     VerticalLayout {
                         alignment: center;
-                        spacing: 8px;
-                        width: 110px;
 
-                        if !skin.equipped: PrimaryButton {
-                            text: "Equip";
-                            enabled: root.supported && !root.busy;
-                            clicked => {
-                                root.equip(skin.key);
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            if !skin.equipped: PrimaryButton {
+                                text: "Equip";
+                                enabled: root.supported && !root.busy;
+                                clicked => {
+                                    root.equip(skin.key);
+                                }
                             }
-                        }
-                        GhostButton {
-                            text: "Edit";
-                            clicked => {
-                                root.edit(skin.key);
+                            GhostButton {
+                                text: "Edit";
+                                clicked => {
+                                    root.edit(skin.key);
+                                }
                             }
-                        }
-                        if skin.custom: GhostButton {
-                            text: "Remove";
-                            clicked => {
-                                root.remove(skin.key);
+                            if skin.custom: GhostButton {
+                                text: "Remove";
+                                clicked => {
+                                    root.remove(skin.key);
+                                }
                             }
                         }
                     }

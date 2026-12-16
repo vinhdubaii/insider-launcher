@@ -231,9 +231,12 @@ export component SettingsPage inherits Rectangle {
 
             ScrollView {
                 VerticalLayout {
+                    alignment: start;
+                    padding-right: 16px;
                     spacing: 10px;
 
                     if root.category == 0: VerticalLayout {
+                        alignment: start;
                         spacing: 10px;
 
                         Row {
@@ -271,6 +274,7 @@ export component SettingsPage inherits Rectangle {
                     }
 
                     if root.category == 1: VerticalLayout {
+                        alignment: start;
                         spacing: 10px;
 
                         Row {
@@ -330,6 +334,7 @@ export component SettingsPage inherits Rectangle {
                     }
 
                     if root.category == 2: VerticalLayout {
+                        alignment: start;
                         spacing: 10px;
 
                         NumberRow {
@@ -357,6 +362,7 @@ export component SettingsPage inherits Rectangle {
                             title: "Game window size";
                             hint: "Width and height in pixels, used when the game does not start in fullscreen.";
                             HorizontalLayout {
+                                width: 210px;
                                 spacing: 8px;
                                 LineEdit {
                                     width: 90px;
@@ -365,8 +371,10 @@ export component SettingsPage inherits Rectangle {
                                     placeholder-text: "Width";
                                 }
                                 Text {
+                                    width: 12px;
                                     text: "x";
                                     color: Theme.text-dim;
+                                    horizontal-alignment: center;
                                     vertical-alignment: center;
                                 }
                                 LineEdit {
@@ -390,6 +398,7 @@ export component SettingsPage inherits Rectangle {
                     }
 
                     if root.category == 3: VerticalLayout {
+                        alignment: start;
                         spacing: 10px;
 
                         Text {
@@ -416,6 +425,7 @@ export component SettingsPage inherits Rectangle {
                     }
 
                     if root.category == 4: VerticalLayout {
+                        alignment: start;
                         spacing: 10px;
 
                         NumberRow {
@@ -431,6 +441,7 @@ export component SettingsPage inherits Rectangle {
                     }
 
                     if root.category == 5: VerticalLayout {
+                        alignment: start;
                         spacing: 10px;
 
                         SwitchRow {
@@ -446,6 +457,7 @@ export component SettingsPage inherits Rectangle {
                     }
 
                     if root.category == 6: VerticalLayout {
+                        alignment: start;
                         spacing: 10px;
 
                         Row {
